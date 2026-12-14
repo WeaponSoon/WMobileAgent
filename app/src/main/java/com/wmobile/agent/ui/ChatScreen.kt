@@ -84,6 +84,7 @@ import com.wmobile.agent.domain.Message
 import com.wmobile.agent.domain.MessageRole
 import com.wmobile.agent.domain.MessageStatus
 import com.wmobile.agent.domain.ProviderConfig
+import com.wmobile.agent.domain.TokenUsage
 import com.wmobile.agent.domain.ToolCall
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -163,7 +164,15 @@ fun ChatScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${workspace?.name ?: "未知工作区"} · ${model?.displayName ?: "未配置模型"}${providerName?.let { " · $it" } ?: ""}",
+                        text = buildString {
+                            append(workspace?.name ?: "未知工作区")
+                            append(" · ")
+                            append(model?.displayName ?: "未配置模型")
+                            providerName?.let { append(" · ").append(it) }
+                            session.reasoningLevel?.takeIf { it.isNotBlank() }?.let {
+                                append(" · 思考强度 ").append(reasoningLevelLabel(it))
+                            }
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -320,8 +329,8 @@ fun ChatScreen(
             models = models,
             providers = providers,
             onDismiss = { showEditDialog = false },
-            onSave = { modelId, threshold ->
-                viewModel.updateSession(sessionId, modelId, threshold)
+            onSave = { modelId, threshold, reasoningLevel ->
+                viewModel.updateSession(sessionId, modelId, threshold, reasoningLevel)
                 showEditDialog = false
             },
         )
@@ -472,6 +481,7 @@ private fun MessageBubble(message: Message) {
         MessageRole.TOOL -> ToolResultBubble(message)
         MessageRole.SYSTEM -> SystemBubble(message)
         MessageRole.SUMMARY -> SummaryBubble(message)
+        MessageRole.REMINDER -> ReminderBubble(message)
     }
 }
 
@@ -557,6 +567,9 @@ private fun AssistantBubble(message: Message) {
                             }
                         }
                     }
+                }
+                message.tokenUsage?.let { usage ->
+                    TokenUsageCacheStats(usage = usage)
                 }
                 when {
                     message.status == MessageStatus.STREAMING -> {
@@ -812,6 +825,51 @@ private fun SystemBubble(message: Message) {
                     MarkdownText(
                         content = message.content,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TokenUsageCacheStats(usage: TokenUsage) {
+    val parts = buildList {
+        if (usage.cacheHitTokens > 0L) add("缓存命中 ${usage.cacheHitTokens}")
+        if (usage.cacheWriteTokens > 0L) add("缓存写入 ${usage.cacheWriteTokens}")
+        if (usage.cacheMissTokens > 0L) add("缓存未命中 ${usage.cacheMissTokens}")
+    }
+    if (parts.isNotEmpty()) {
+        Text(
+            text = parts.joinToString(" · "),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ReminderBubble(message: Message) {
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "系统提醒",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                )
+                if (message.content.isNotBlank()) {
+                    MarkdownText(
+                        content = message.content,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
                     )
                 }
             }

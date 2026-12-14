@@ -28,7 +28,13 @@ class AgentApplication : Application() {
         val repository = RoomAgentRepository(this)
         val gateway = DefaultModelGateway()
         val toolExecutor = DefaultToolExecutor(this)
-        val sessionManager = DefaultSessionManager(repository, gateway, toolExecutor, applicationScope)
+        val sessionManager = DefaultSessionManager(
+            repository,
+            gateway,
+            toolExecutor,
+            applicationScope,
+            globalDirectory = storageManager.globalDir,
+        )
         container = AppContainer(storageManager, repository, gateway, sessionManager, applicationScope)
         applicationScope.launch { repository.ensureDefaults() }
     }

@@ -1,5 +1,6 @@
 package com.wmobile.agent.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -31,8 +32,11 @@ data class SessionEntity(
     val title: String,
     val workspaceId: String,
     val modelId: String,
+    val reasoningLevel: String? = null,
     val compressionThreshold: Float,
     val contextStartMessageId: Long?,
+    @ColumnInfo(defaultValue = "'{}'")
+    val instructionHashesJson: String = "{}",
     val createdAt: Long,
     val updatedAt: Long,
 )
@@ -55,6 +59,8 @@ data class MessageEntity(
     val role: String,
     val content: String,
     val reasoning: String,
+    val providerContentJson: String?,
+    val tokenUsageJson: String?,
     val attachmentsJson: String,
     val toolCallsJson: String,
     val toolCallId: String?,

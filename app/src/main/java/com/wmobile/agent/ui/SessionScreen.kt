@@ -198,8 +198,8 @@ fun SessionScreen(viewModel: AgentViewModel) {
             models = models,
             providers = providers,
             onDismiss = { showCreateDialog = false },
-            onCreate = { workspaceId, modelId, threshold ->
-                viewModel.createSession(workspaceId, modelId, threshold)
+            onCreate = { workspaceId, modelId, threshold, reasoningLevel ->
+                viewModel.createSession(workspaceId, modelId, threshold, reasoningLevel)
                 showCreateDialog = false
             },
         )
@@ -321,6 +321,14 @@ private fun SessionCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                session.reasoningLevel?.takeIf { it.isNotBlank() }?.let { level ->
+                    Text(
+                        text = "思考 ${level}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text(
                     text = "阈值 ${formatThreshold(session.compressionThreshold)}",
                     style = MaterialTheme.typography.labelSmall,
@@ -337,11 +345,12 @@ private fun CreateSessionDialog(
     models: List<ModelConfig>,
     providers: List<ProviderConfig>,
     onDismiss: () -> Unit,
-    onCreate: (workspaceId: String, modelId: String, threshold: Float) -> Unit,
+    onCreate: (workspaceId: String, modelId: String, threshold: Float, reasoningLevel: String?) -> Unit,
 ) {
     var workspaceId by rememberSaveable { mutableStateOf(workspaces.firstOrNull()?.id ?: "") }
     var modelId by rememberSaveable { mutableStateOf(models.firstOrNull()?.id ?: "") }
     var threshold by rememberSaveable { mutableFloatStateOf(0.8f) }
+    var reasoningChoice by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(workspaces) {
         if (workspaceId.isBlank() || workspaces.none { it.id == workspaceId }) {
@@ -357,6 +366,13 @@ private fun CreateSessionDialog(
     val providerNames = remember(providers) { providers.associate { it.id to it.name } }
     val selectedWorkspace = workspaces.firstOrNull { it.id == workspaceId }
     val selectedModel = models.firstOrNull { it.id == modelId }
+    val reasoningLevels = selectedModel?.reasoningLevels.orEmpty()
+
+    LaunchedEffect(reasoningLevels) {
+        if (reasoningChoice.isNotBlank() && reasoningChoice !in reasoningLevels) {
+            reasoningChoice = ""
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -406,6 +422,11 @@ private fun CreateSessionDialog(
                     enabled = models.isNotEmpty(),
                     emptyText = "暂无模型",
                 )
+                ReasoningLevelSelector(
+                    levels = reasoningLevels,
+                    selected = reasoningChoice.takeIf { it.isNotBlank() },
+                    onSelect = { reasoningChoice = it ?: "" },
+                )
                 ThresholdSlider(
                     value = threshold,
                     onValueChange = { threshold = it },
@@ -414,7 +435,14 @@ private fun CreateSessionDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onCreate(workspaceId, modelId, threshold) },
+                onClick = {
+                    onCreate(
+                        workspaceId,
+                        modelId,
+                        threshold,
+                        reasoningChoice.takeIf { it.isNotBlank() },
+                    )
+                },
                 enabled = workspaceId.isNotBlank() && modelId.isNotBlank(),
             ) {
                 Text("创建")
@@ -434,13 +462,23 @@ fun EditSessionDialog(
     models: List<ModelConfig>,
     providers: List<ProviderConfig>,
     onDismiss: () -> Unit,
-    onSave: (modelId: String, threshold: Float) -> Unit,
+    onSave: (modelId: String, threshold: Float, reasoningLevel: String?) -> Unit,
 ) {
     var modelId by rememberSaveable(session.id) { mutableStateOf(session.modelId) }
     var threshold by rememberSaveable(session.id) { mutableFloatStateOf(session.compressionThreshold) }
+    var reasoningChoice by rememberSaveable(session.id) {
+        mutableStateOf(session.reasoningLevel.orEmpty())
+    }
 
     val providerNames = remember(providers) { providers.associate { it.id to it.name } }
     val selectedModel = models.firstOrNull { it.id == modelId }
+    val reasoningLevels = selectedModel?.reasoningLevels.orEmpty()
+
+    LaunchedEffect(reasoningLevels) {
+        if (reasoningChoice.isNotBlank() && reasoningChoice !in reasoningLevels) {
+            reasoningChoice = ""
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -466,6 +504,11 @@ fun EditSessionDialog(
                     enabled = models.isNotEmpty(),
                     emptyText = "暂无模型",
                 )
+                ReasoningLevelSelector(
+                    levels = reasoningLevels,
+                    selected = reasoningChoice.takeIf { it.isNotBlank() },
+                    onSelect = { reasoningChoice = it ?: "" },
+                )
                 ThresholdSlider(
                     value = threshold,
                     onValueChange = { threshold = it },
@@ -474,7 +517,9 @@ fun EditSessionDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(modelId, threshold) },
+                onClick = {
+                    onSave(modelId, threshold, reasoningChoice.takeIf { it.isNotBlank() })
+                },
                 enabled = modelId.isNotBlank(),
             ) {
                 Text("保存")
@@ -487,6 +532,27 @@ fun EditSessionDialog(
         },
     )
 }
+
+@Composable
+private fun ReasoningLevelSelector(
+    levels: List<String>,
+    selected: String?,
+    onSelect: (String?) -> Unit,
+) {
+    if (levels.isEmpty()) return
+    val options = remember(levels) { listOf<String?>(null) + levels }
+    DropdownSelector(
+        label = "思考强度",
+        selectedText = reasoningLevelLabel(selected),
+        options = options,
+        optionLabel = { reasoningLevelLabel(it) },
+        onSelect = onSelect,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+fun reasoningLevelLabel(level: String?): String =
+    level?.takeIf { it.isNotBlank() } ?: "供应商默认"
 
 @Composable
 fun ThresholdSlider(

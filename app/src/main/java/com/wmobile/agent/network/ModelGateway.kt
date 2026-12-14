@@ -5,6 +5,7 @@ import com.wmobile.agent.domain.DiscoveredModel
 import com.wmobile.agent.domain.MessageRole
 import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.ProviderConfig
+import com.wmobile.agent.domain.TokenUsage
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.tools.ToolDefinition
 import kotlinx.coroutines.flow.Flow
@@ -12,6 +13,8 @@ import kotlinx.coroutines.flow.Flow
 data class ApiMessage(
     val role: MessageRole,
     val content: String,
+    val reasoning: String = "",
+    val providerContentJson: String? = null,
     val attachments: List<Attachment> = emptyList(),
     val toolCalls: List<ToolCall> = emptyList(),
     val toolCallId: String? = null,
@@ -27,6 +30,8 @@ sealed interface ChatEvent {
         val name: String? = null,
         val argumentsDelta: String = "",
     ) : ChatEvent
+    data class ProviderContent(val contentJson: String) : ChatEvent
+    data class Usage(val usage: TokenUsage) : ChatEvent
     data class Finished(val reason: String? = null) : ChatEvent
 }
 

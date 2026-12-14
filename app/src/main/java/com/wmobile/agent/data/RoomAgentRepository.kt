@@ -11,6 +11,7 @@ import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.ProviderTemplates
 import com.wmobile.agent.domain.Session
+import com.wmobile.agent.domain.TokenUsage
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.domain.Workspace
 import kotlinx.coroutines.flow.Flow
@@ -137,8 +138,10 @@ class RoomAgentRepository(
         title = title,
         workspaceId = workspaceId,
         modelId = modelId,
+        reasoningLevel = reasoningLevel,
         compressionThreshold = compressionThreshold,
         contextStartMessageId = contextStartMessageId,
+        instructionHashesJson = instructionHashesJson,
         createdAt = createdAt,
         updatedAt = updatedAt,
     )
@@ -148,8 +151,10 @@ class RoomAgentRepository(
         title = title,
         workspaceId = workspaceId,
         modelId = modelId,
+        reasoningLevel = reasoningLevel,
         compressionThreshold = compressionThreshold,
         contextStartMessageId = contextStartMessageId,
+        instructionHashesJson = instructionHashesJson,
         createdAt = createdAt,
         updatedAt = updatedAt,
     )
@@ -208,6 +213,8 @@ class RoomAgentRepository(
         role = role.name,
         content = content,
         reasoning = reasoning,
+        providerContentJson = providerContentJson,
+        tokenUsageJson = tokenUsage?.let { json.encodeToString(TokenUsage.serializer(), it) },
         attachmentsJson = json.encodeToString(attachmentListSerializer, attachments),
         toolCallsJson = json.encodeToString(toolCallListSerializer, toolCalls),
         toolCallId = toolCallId,
@@ -223,6 +230,8 @@ class RoomAgentRepository(
         role = decodeRole(role),
         content = content,
         reasoning = reasoning,
+        providerContentJson = providerContentJson,
+        tokenUsage = decodeTokenUsage(tokenUsageJson),
         attachments = decodeAttachments(attachmentsJson),
         toolCalls = decodeToolCalls(toolCallsJson),
         toolCallId = toolCallId,
@@ -252,6 +261,11 @@ class RoomAgentRepository(
 
     private fun decodeToolCalls(value: String): List<ToolCall> =
         runCatching { json.decodeFromString(toolCallListSerializer, value) }.getOrDefault(emptyList())
+
+    private fun decodeTokenUsage(value: String?): TokenUsage? {
+        if (value.isNullOrBlank()) return null
+        return runCatching { json.decodeFromString(TokenUsage.serializer(), value) }.getOrNull()
+    }
 
     private companion object {
         val json = Json {

@@ -8,6 +8,7 @@ import com.wmobile.agent.domain.MessageStatus
 import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.Session
+import com.wmobile.agent.domain.TokenUsage
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.domain.UserMessageDraft
 import com.wmobile.agent.domain.Workspace
@@ -36,6 +37,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.security.MessageDigest
 import kotlin.math.ceil
 
 class DefaultSessionManager(
@@ -43,6 +49,7 @@ class DefaultSessionManager(
     private val gateway: ModelGateway,
     private val toolExecutor: ToolExecutor,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val globalDirectory: File? = null,
 ) : SessionManager {
 
     private val stateLock = Any()
@@ -182,6 +189,7 @@ class DefaultSessionManager(
             val toolContext = ToolContext(workspace, sessionId)
             val systemPrompt = buildSystemPrompt(workspace, tools)
 
+            var activeSession: Session = syncInstructionReminders(session, workspace)
             repository.appendMessage(
                 Message(
                     sessionId = sessionId,
@@ -193,12 +201,12 @@ class DefaultSessionManager(
                 ),
             )
 
-            var activeSession: Session = session
             var step = 0
             while (step < MAX_TOOL_STEPS) {
                 step++
                 currentCoroutineContext().ensureActive()
                 activeSession = repository.getSession(sessionId) ?: activeSession
+                activeSession = syncInstructionReminders(activeSession, workspace)
                 val activeMessages = loadActiveMessages(sessionId, activeSession)
                 val apiMessages = buildList {
                     add(ApiMessage(role = MessageRole.SYSTEM, content = systemPrompt))
@@ -230,6 +238,7 @@ class DefaultSessionManager(
                         messages = apiMessages,
                         tools = tools,
                         sessionId = sessionId,
+                        reasoningLevel = activeSession.reasoningLevel,
                     ).collect { event ->
                         when (event) {
                             is ChatEvent.TextDelta -> {
@@ -248,6 +257,14 @@ class DefaultSessionManager(
                                     argumentsDelta = event.argumentsDelta,
                                 )
                                 stream.flushIfDue()
+                            }
+                            is ChatEvent.ProviderContent -> {
+                                stream.setProviderContent(event.contentJson)
+                                stream.flushIfDue(force = true)
+                            }
+                            is ChatEvent.Usage -> {
+                                stream.setUsage(event.usage)
+                                stream.flushIfDue(force = true)
                             }
                             is ChatEvent.Finished -> Unit
                         }
@@ -272,8 +289,8 @@ class DefaultSessionManager(
                     break
                 }
 
-                activeSession = maybeAutoCompress(sessionId, activeSession, model, provider)
                 if (toolCalls.isEmpty()) {
+                    activeSession = maybeAutoCompress(sessionId, activeSession, model, provider)
                     break
                 }
 
@@ -301,8 +318,8 @@ class DefaultSessionManager(
                             createdAt = System.currentTimeMillis(),
                         ),
                     )
-                    activeSession = maybeAutoCompress(sessionId, activeSession, model, provider)
                 }
+                activeSession = maybeAutoCompress(sessionId, activeSession, model, provider)
             }
         } catch (e: CancellationException) {
             currentStream?.let { stream ->
@@ -367,6 +384,7 @@ class DefaultSessionManager(
             messages = summaryRequest,
             tools = emptyList(),
             sessionId = session.id,
+            reasoningLevel = session.reasoningLevel,
         ).collect { event ->
             if (event is ChatEvent.TextDelta) {
                 summaryBuilder.append(event.text)
@@ -393,7 +411,15 @@ class DefaultSessionManager(
                 updatedAt = now,
             )
             repository.saveSession(updated)
-            updated
+            val workspace = repository.getWorkspace(updated.workspaceId)
+            if (workspace == null) {
+                return@withContext updated
+            }
+            val forced = syncInstructionReminders(
+                updated.copy(instructionHashesJson = "{}"),
+                workspace,
+            )
+            if (forced.instructionHashesJson == "{}") updated else forced
         }
     }
 
@@ -436,6 +462,8 @@ class DefaultSessionManager(
                 false
             } else if (message.role == MessageRole.ASSISTANT &&
                 message.content.isEmpty() &&
+                message.reasoning.isEmpty() &&
+                message.providerContentJson.isNullOrBlank() &&
                 message.toolCalls.isEmpty()
             ) {
                 false
@@ -448,11 +476,155 @@ class DefaultSessionManager(
     private fun Message.toApiMessage(): ApiMessage = ApiMessage(
         role = role,
         content = content,
+        reasoning = reasoning,
+        providerContentJson = providerContentJson,
         attachments = attachments,
         toolCalls = toolCalls,
         toolCallId = toolCallId,
         toolName = toolName,
     )
+
+    private suspend fun syncInstructionReminders(session: Session, workspace: Workspace): Session {
+        val oldHashes = decodeInstructionHashes(session.instructionHashesJson)
+        val snapshot = loadInstructionSnapshot(workspace)
+        val newHashes = LinkedHashMap<String, String>()
+        val reminderSections = mutableListOf<String>()
+
+        snapshot.files.values.forEach { entry ->
+            val oldHash = oldHashes[entry.path]
+            when {
+                oldHash == null -> {
+                    newHashes[entry.path] = entry.hash
+                    reminderSections.add(
+                        buildString {
+                            appendLine("工作区指令文件：${entry.path}")
+                            appendLine("SHA256：${entry.hash}")
+                            appendLine("以下为该文件的完整内容，请始终遵守：")
+                            appendLine("<<<")
+                            appendLine(entry.content)
+                            append(">>>")
+                        },
+                    )
+                }
+
+                oldHash != entry.hash -> {
+                    newHashes[entry.path] = entry.hash
+                    reminderSections.add(
+                        buildString {
+                            appendLine("工作区指令文件已更新：${entry.path}")
+                            appendLine("SHA256：${entry.hash}")
+                            appendLine("注意：以下新规则替代同路径旧规则，请以本提醒为准。")
+                            appendLine("以下为该文件的完整内容：")
+                            appendLine("<<<")
+                            appendLine(entry.content)
+                            append(">>>")
+                        },
+                    )
+                }
+
+                else -> {
+                    newHashes[entry.path] = entry.hash
+                }
+            }
+        }
+
+        oldHashes.forEach { (path, oldHash) ->
+            if (path in newHashes) return@forEach
+            val stillExists = path in snapshot.failedPaths ||
+                runCatching { File(path).exists() }.getOrDefault(false)
+            if (stillExists) {
+                newHashes[path] = oldHash
+            } else {
+                reminderSections.add(
+                    buildString {
+                        appendLine("工作区指令文件已删除：$path")
+                        appendLine("注意：该路径的旧规则已失效，请不要再遵循旧规则。")
+                        append("旧 SHA256：$oldHash")
+                    },
+                )
+            }
+        }
+
+        if (reminderSections.isNotEmpty()) {
+            val content = buildString {
+                appendLine("<system-reminder>")
+                reminderSections.forEach { section ->
+                    appendLine(section)
+                    appendLine()
+                }
+                append("</system-reminder>")
+            }
+            repository.appendMessage(
+                Message(
+                    sessionId = session.id,
+                    role = MessageRole.REMINDER,
+                    content = content,
+                    status = MessageStatus.COMPLETE,
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+
+        val encoded = encodeInstructionHashes(newHashes)
+        if (encoded != session.instructionHashesJson) {
+            val updated = session.copy(
+                instructionHashesJson = encoded,
+                updatedAt = System.currentTimeMillis(),
+            )
+            repository.saveSession(updated)
+            return updated
+        }
+        return session
+    }
+
+    private fun loadInstructionSnapshot(workspace: Workspace): InstructionSnapshot {
+        val candidates = buildList {
+            globalDirectory?.let { add(File(it, INSTRUCTION_FILE_NAME)) }
+            add(File(workspace.rootPath, INSTRUCTION_FILE_NAME))
+        }
+        val files = LinkedHashMap<String, InstructionFile>()
+        val failedPaths = LinkedHashSet<String>()
+        val seenPaths = HashSet<String>()
+        candidates.forEach { file ->
+            val path = runCatching { file.absoluteFile.path }.getOrNull() ?: return@forEach
+            if (!seenPaths.add(path)) return@forEach
+            val exists = runCatching { file.exists() }.getOrDefault(false)
+            if (!exists) return@forEach
+            try {
+                if (!file.isFile) {
+                    failedPaths.add(path)
+                    return@forEach
+                }
+                val bytes = file.readBytes()
+                files[path] = InstructionFile(
+                    path = path,
+                    hash = sha256Hex(bytes),
+                    content = String(bytes, Charsets.UTF_8),
+                )
+            } catch (_: Exception) {
+                failedPaths.add(path)
+            }
+        }
+        return InstructionSnapshot(files = files, failedPaths = failedPaths)
+    }
+
+    private fun decodeInstructionHashes(raw: String): Map<String, String> =
+        runCatching { instructionJson.decodeFromString(instructionHashSerializer, raw) }
+            .getOrDefault(emptyMap())
+
+    private fun encodeInstructionHashes(hashes: Map<String, String>): String =
+        instructionJson.encodeToString(instructionHashSerializer, hashes.toSortedMap())
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val builder = StringBuilder(digest.size * 2)
+        digest.forEach { byte ->
+            val value = byte.toInt() and 0xFF
+            builder.append(HEX_CHARS[value ushr 4])
+            builder.append(HEX_CHARS[value and 0x0F])
+        }
+        return builder.toString()
+    }
 
     private fun estimateTokens(messages: List<Message>): Long {
         var cjk = 0L
@@ -536,6 +708,8 @@ class DefaultSessionManager(
         private val toolCalls = LinkedHashMap<Int, ToolCallAccumulator>()
         private var stopped = false
         private var status = MessageStatus.STREAMING
+        private var providerContentJson: String? = initialMessage.providerContentJson
+        private var tokenUsage: TokenUsage? = initialMessage.tokenUsage
         private var lastSaved: Message = initialMessage
         private var lastFlushAt = System.currentTimeMillis()
         private var lastFlushChars = 0
@@ -582,6 +756,23 @@ class DefaultSessionManager(
             }
         }
 
+        fun setProviderContent(contentJson: String) {
+            if (contentJson.isEmpty()) return
+            synchronized(lock) {
+                if (!stopped && status == MessageStatus.STREAMING) {
+                    providerContentJson = contentJson
+                }
+            }
+        }
+
+        fun setUsage(usage: TokenUsage) {
+            synchronized(lock) {
+                if (!stopped && status == MessageStatus.STREAMING) {
+                    tokenUsage = usage
+                }
+            }
+        }
+
         fun toolCallsSnapshot(): List<ToolCall> = synchronized(lock) {
             toolCallsSnapshotLocked()
         }
@@ -608,6 +799,8 @@ class DefaultSessionManager(
         private fun buildMessageLocked(): Message = initialMessage.copy(
             content = content.toString(),
             reasoning = reasoning.toString(),
+            providerContentJson = providerContentJson,
+            tokenUsage = tokenUsage,
             toolCalls = toolCallsSnapshotLocked(),
             status = status,
         )
@@ -639,14 +832,15 @@ class DefaultSessionManager(
             buildMessageLocked()
         }
 
-        suspend fun flushIfDue() {
+        suspend fun flushIfDue(force: Boolean = false) {
             updateMutex.withLock {
                 val now = System.currentTimeMillis()
                 val snapshot: Message
                 var due = false
                 synchronized(lock) {
                     val chars = totalCharsLocked()
-                    if (now - lastFlushAt >= FLUSH_INTERVAL_MS ||
+                    if (force ||
+                        now - lastFlushAt >= FLUSH_INTERVAL_MS ||
                         chars - lastFlushChars >= FLUSH_CHAR_THRESHOLD
                     ) {
                         snapshot = buildMessageLocked()
@@ -677,10 +871,28 @@ class DefaultSessionManager(
         }
     }
 
+    private data class InstructionFile(
+        val path: String,
+        val hash: String,
+        val content: String,
+    )
+
+    private data class InstructionSnapshot(
+        val files: LinkedHashMap<String, InstructionFile>,
+        val failedPaths: Set<String>,
+    )
+
     companion object {
         private const val MAX_TOOL_STEPS = 32
         private const val FLUSH_INTERVAL_MS = 50L
         private const val FLUSH_CHAR_THRESHOLD = 256
+        private const val INSTRUCTION_FILE_NAME = "AGENTS.md"
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
+        private val instructionJson = Json {
+            encodeDefaults = true
+            ignoreUnknownKeys = true
+        }
+        private val instructionHashSerializer = MapSerializer(String.serializer(), String.serializer())
 
         private const val SUMMARY_SYSTEM_PROMPT =
             "你负责压缩对话上下文。请基于给出的全部有效上下文生成一份新的工作摘要，必须保留：\n" +

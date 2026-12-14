@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import java.io.File
 
 @Database(
@@ -14,7 +16,7 @@ import java.io.File
         ProviderEntity::class,
         ModelEntity::class,
     ],
-    version = 1,
+    version = 3,
     exportSchema = true,
 )
 abstract class AgentDatabase : RoomDatabase() {
@@ -26,6 +28,20 @@ abstract class AgentDatabase : RoomDatabase() {
 
     companion object {
         private const val DATABASE_NAME = "agent.db"
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN reasoningLevel TEXT")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN instructionHashesJson TEXT NOT NULL DEFAULT '{}'")
+                db.execSQL("ALTER TABLE messages ADD COLUMN providerContentJson TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN tokenUsageJson TEXT")
+            }
+        }
 
         @Volatile
         private var instance: AgentDatabase? = null
@@ -45,6 +61,7 @@ abstract class AgentDatabase : RoomDatabase() {
                 }
             }
             return Room.databaseBuilder(appContext, AgentDatabase::class.java, dbFile.absolutePath)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

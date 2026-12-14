@@ -8,6 +8,7 @@ import com.wmobile.agent.domain.MessageRole
 import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.ProviderTemplates
+import com.wmobile.agent.domain.TokenUsage
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.tools.ToolDefinition
 import kotlinx.coroutines.CancellationException
@@ -126,17 +127,20 @@ class DefaultModelGateway(
         }
 
         var finishedEmitted = false
+        val anthropicState = AnthropicStreamState()
+
+        fun emit(event: ChatEvent) {
+            if (event is ChatEvent.Finished) finishedEmitted = true
+            trySend(event)
+        }
 
         val listener = object : EventSourceListener() {
             override fun onOpen(eventSource: EventSource, response: Response) = Unit
 
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
                 try {
-                    val parsed = parseSseData(provider.protocol, data, provider.apiKey)
-                    parsed.events.forEach { event ->
-                        if (event is ChatEvent.Finished) finishedEmitted = true
-                        trySend(event)
-                    }
+                    val parsed = parseSseData(provider.protocol, data, provider.apiKey, anthropicState)
+                    parsed.events.forEach { emit(it) }
                     if (parsed.done) {
                         if (!finishedEmitted) {
                             trySend(ChatEvent.Finished())
@@ -154,6 +158,9 @@ class DefaultModelGateway(
             }
 
             override fun onClosed(eventSource: EventSource) {
+                if (provider.protocol == ApiProtocol.ANTHROPIC) {
+                    anthropicState.finalizeEvents(::parseToolArguments).forEach { emit(it) }
+                }
                 if (!finishedEmitted) {
                     trySend(ChatEvent.Finished())
                     finishedEmitted = true
@@ -184,8 +191,8 @@ class DefaultModelGateway(
             ApiProtocol.ANTHROPIC -> "/messages"
         }
         val bodyJson = when (provider.protocol) {
-            ApiProtocol.OPENAI -> buildOpenAiBody(model, messages, tools, reasoningLevel)
-            ApiProtocol.ANTHROPIC -> buildAnthropicBody(model, messages, tools)
+            ApiProtocol.OPENAI -> buildOpenAiBody(provider, model, messages, tools, reasoningLevel)
+            ApiProtocol.ANTHROPIC -> buildAnthropicBody(model, messages, tools, reasoningLevel)
         }
         val requestBuilder = Request.Builder()
             .url(baseUrl + path)
@@ -221,25 +228,36 @@ class DefaultModelGateway(
             .replace("\${session_id}", sessionId)
 
     private fun buildOpenAiBody(
+        provider: ProviderConfig,
         model: ModelConfig,
         messages: List<ApiMessage>,
         tools: List<ToolDefinition>,
         reasoningLevel: String?,
     ): String {
         val sanitized = sanitizeToolSequence(messages)
+        val injectReasoningContent = tools.isNotEmpty() &&
+            (provider.id.equals("deepseek", ignoreCase = true) ||
+                model.remoteId.contains("deepseek", ignoreCase = true))
         return buildJsonObject {
             put("model", model.remoteId)
             put("stream", true)
+            put("stream_options", buildJsonObject {
+                put("include_usage", true)
+            })
             put("max_tokens", model.maxOutputTokens.coerceAtLeast(1))
             put("messages", buildJsonArray {
                 sanitized.forEach { message ->
                     when (message.role) {
-                        MessageRole.SYSTEM, MessageRole.SUMMARY -> add(buildJsonObject {
+                        MessageRole.SYSTEM -> add(buildJsonObject {
                             put("role", "system")
                             put("content", message.content)
                         })
+                        MessageRole.SUMMARY, MessageRole.REMINDER -> add(buildJsonObject {
+                            put("role", "user")
+                            put("content", wrapSystemReminder(message.content))
+                        })
                         MessageRole.USER -> add(buildOpenAiUserMessage(message, model.supportsImages))
-                        MessageRole.ASSISTANT -> add(buildOpenAiAssistantMessage(message))
+                        MessageRole.ASSISTANT -> add(buildOpenAiAssistantMessage(message, injectReasoningContent))
                         MessageRole.TOOL -> add(buildJsonObject {
                             put("role", "tool")
                             put("tool_call_id", message.toolCallId.orEmpty())
@@ -295,7 +313,10 @@ class DefaultModelGateway(
         }
     }
 
-    private fun buildOpenAiAssistantMessage(message: ApiMessage): JsonObject = buildJsonObject {
+    private fun buildOpenAiAssistantMessage(
+        message: ApiMessage,
+        includeReasoningContent: Boolean,
+    ): JsonObject = buildJsonObject {
         put("role", "assistant")
         if (message.toolCalls.isEmpty()) {
             put("content", message.content)
@@ -318,31 +339,54 @@ class DefaultModelGateway(
                 }
             })
         }
+        if (includeReasoningContent) {
+            put("reasoning_content", message.reasoning)
+        }
+    }
+
+    private fun wrapSystemReminder(content: String): String {
+        val trimmed = content.trim()
+        if (trimmed.startsWith("<system-reminder>") && trimmed.endsWith("</system-reminder>")) {
+            return content
+        }
+        return "<system-reminder>$content</system-reminder>"
     }
 
     private fun buildAnthropicBody(
         model: ModelConfig,
         messages: List<ApiMessage>,
         tools: List<ToolDefinition>,
+        reasoningLevel: String?,
     ): String {
         val sanitized = sanitizeToolSequence(messages)
         val systemTexts = mutableListOf<String>()
         val apiMessages = buildJsonArray {
             sanitized.forEach { message ->
                 when (message.role) {
-                    MessageRole.SYSTEM, MessageRole.SUMMARY -> {
+                    MessageRole.SYSTEM -> {
                         if (message.content.isNotBlank()) systemTexts.add(message.content)
                     }
+                    MessageRole.SUMMARY, MessageRole.REMINDER -> add(buildAnthropicDynamicContextMessage(message))
                     MessageRole.USER -> add(buildAnthropicUserMessage(message, model.supportsImages))
                     MessageRole.ASSISTANT -> add(buildAnthropicAssistantMessage(message))
                     MessageRole.TOOL -> add(buildAnthropicToolResultMessage(message))
                 }
             }
         }
+        val thinkingBudget = anthropicThinkingBudget(model, reasoningLevel)
         return buildJsonObject {
             put("model", model.remoteId)
             put("max_tokens", model.maxOutputTokens.coerceAtLeast(1))
             put("stream", true)
+            put("cache_control", buildJsonObject {
+                put("type", "ephemeral")
+            })
+            if (thinkingBudget != null) {
+                put("thinking", buildJsonObject {
+                    put("type", "enabled")
+                    put("budget_tokens", thinkingBudget)
+                })
+            }
             if (systemTexts.isNotEmpty()) {
                 put("system", systemTexts.joinToString("\n\n"))
             }
@@ -359,6 +403,21 @@ class DefaultModelGateway(
                 })
             }
         }.toString()
+    }
+
+    private fun anthropicThinkingBudget(model: ModelConfig, reasoningLevel: String?): Int? {
+        val level = reasoningLevel?.trim()?.lowercase().orEmpty()
+        if (level.isEmpty() || level in ANTHROPIC_DEFAULT_REASONING_LEVELS) return null
+        val requested = when (level) {
+            "minimal", "min", "low", "light" -> ANTHROPIC_MIN_THINKING_BUDGET
+            "medium", "mid", "moderate" -> ANTHROPIC_MIN_THINKING_BUDGET * 4
+            "high" -> ANTHROPIC_MIN_THINKING_BUDGET * 8
+            "max", "maximum", "highest", "xhigh" -> Int.MAX_VALUE
+            else -> ANTHROPIC_MIN_THINKING_BUDGET * 4
+        }
+        val upperBound = model.maxOutputTokens.coerceAtLeast(1) - 1
+        if (upperBound < ANTHROPIC_MIN_THINKING_BUDGET) return null
+        return requested.coerceIn(ANTHROPIC_MIN_THINKING_BUDGET, upperBound)
     }
 
     private fun buildAnthropicUserMessage(message: ApiMessage, supportsImages: Boolean): JsonObject {
@@ -390,12 +449,18 @@ class DefaultModelGateway(
         }
     }
 
+    private fun buildAnthropicDynamicContextMessage(message: ApiMessage): JsonObject = buildJsonObject {
+        put("role", "user")
+        put("content", wrapSystemReminder(message.content))
+    }
+
     private fun buildAnthropicAssistantMessage(message: ApiMessage): JsonObject = buildJsonObject {
         put("role", "assistant")
-        if (message.toolCalls.isEmpty()) {
-            put("content", message.content)
-        } else {
-            put("content", buildJsonArray {
+        val providerContent = parseProviderContentArray(message.providerContentJson)
+        when {
+            providerContent != null -> put("content", providerContent)
+            message.toolCalls.isEmpty() -> put("content", message.content)
+            else -> put("content", buildJsonArray {
                 if (message.content.isNotEmpty()) {
                     add(buildJsonObject {
                         put("type", "text")
@@ -411,6 +476,16 @@ class DefaultModelGateway(
                     })
                 }
             })
+        }
+    }
+
+    private fun parseProviderContentArray(raw: String?): JsonArray? {
+        val trimmed = raw?.trim()
+        if (trimmed.isNullOrEmpty()) return null
+        return try {
+            json.parseToJsonElement(trimmed) as? JsonArray
+        } catch (t: Throwable) {
+            null
         }
     }
 
@@ -560,10 +635,128 @@ class DefaultModelGateway(
 
     private data class ParsedSse(val events: List<ChatEvent>, val done: Boolean)
 
-    private fun parseSseData(protocol: ApiProtocol, data: String, apiKey: String): ParsedSse {
+    private data class AnthropicBlockState(
+        val type: String,
+        val fields: LinkedHashMap<String, JsonElement>,
+        val toolArguments: StringBuilder = StringBuilder(),
+        val toolInitialInput: JsonObject? = null,
+    )
+
+    private inner class AnthropicStreamState {
+        private val blocks = sortedMapOf<Int, AnthropicBlockState>()
+        private var inputTokens = 0L
+        private var outputTokens = 0L
+        private var cacheHitTokens = 0L
+        private var cacheWriteTokens = 0L
+        private var usageSeen = false
+        private var stopReason: String? = null
+        private var finalized = false
+
+        fun startBlock(index: Int, block: JsonObject) {
+            val fields = LinkedHashMap<String, JsonElement>()
+            block.entries.forEach { (key, value) -> fields[key] = value }
+            val type = block.str("type") ?: "text"
+            if (type == "tool_use") {
+                val initialInput = block["input"] as? JsonObject
+                fields["input"] = initialInput ?: JsonObject(emptyMap())
+                blocks[index] = AnthropicBlockState(type, fields, toolInitialInput = initialInput)
+            } else {
+                blocks[index] = AnthropicBlockState(type, fields)
+            }
+        }
+
+        fun applyDelta(index: Int, delta: JsonObject) {
+            val block = blocks[index] ?: return
+            when (delta.str("type")) {
+                "text_delta" -> appendString(block, "text", delta.str("text").orEmpty())
+                "thinking_delta" -> appendString(block, "thinking", delta.str("thinking").orEmpty())
+                "signature_delta" -> appendString(block, "signature", delta.str("signature").orEmpty())
+                "input_json_delta" -> block.toolArguments.append(delta.str("partial_json").orEmpty())
+                else -> delta.str("text")?.let { appendString(block, "text", it) }
+            }
+        }
+
+        private fun appendString(block: AnthropicBlockState, key: String, addition: String) {
+            if (addition.isEmpty()) return
+            val existing = (block.fields[key] as? JsonPrimitive)
+                ?.takeUnless { it is JsonNull }
+                ?.content
+                .orEmpty()
+            block.fields[key] = JsonPrimitive(existing + addition)
+        }
+
+        fun updateUsage(usage: JsonObject) {
+            usageSeen = true
+            usage.longField("input_tokens")?.let { inputTokens = it }
+            usage.longField("output_tokens")?.let { outputTokens = it }
+            usage.longField("cache_read_input_tokens")?.let { cacheHitTokens = it }
+            usage.longField("cache_creation_input_tokens")?.let { cacheWriteTokens = it }
+        }
+
+        fun setStopReason(reason: String?) {
+            if (!reason.isNullOrBlank()) stopReason = reason
+        }
+
+        fun finalizeEvents(parseArguments: (String) -> JsonObject): List<ChatEvent> {
+            if (finalized) return emptyList()
+            finalized = true
+            val events = mutableListOf<ChatEvent>()
+            if (usageSeen) {
+                events.add(
+                    ChatEvent.Usage(
+                        TokenUsage(
+                            inputTokens = inputTokens,
+                            outputTokens = outputTokens,
+                            cacheHitTokens = cacheHitTokens,
+                            cacheWriteTokens = cacheWriteTokens,
+                        ),
+                    ),
+                )
+            }
+            events.add(ChatEvent.ProviderContent(buildContentArray(parseArguments).toString()))
+            events.add(ChatEvent.Finished(stopReason))
+            return events
+        }
+
+        private fun buildContentArray(parseArguments: (String) -> JsonObject): JsonArray = buildJsonArray {
+            blocks.forEach { (_, block) ->
+                if (block.type == "tool_use") {
+                    val accumulated = block.toolArguments.toString()
+                    val input = if (accumulated.isNotBlank()) {
+                        parseArguments(accumulated)
+                    } else {
+                        block.toolInitialInput ?: JsonObject(emptyMap())
+                    }
+                    block.fields["input"] = input
+                }
+                add(JsonObject(block.fields))
+            }
+        }
+
+        private fun JsonObject.longField(key: String): Long? {
+            val primitive = this[key] as? JsonPrimitive ?: return null
+            if (primitive is JsonNull) return null
+            val content = primitive.content.trim()
+            return content.toLongOrNull() ?: content.toDoubleOrNull()?.toLong()
+        }
+    }
+
+    private fun parseSseData(
+        protocol: ApiProtocol,
+        data: String,
+        apiKey: String,
+        anthropicState: AnthropicStreamState,
+    ): ParsedSse {
         val trimmed = data.trim()
         if (trimmed.isEmpty()) return ParsedSse(emptyList(), false)
-        if (trimmed == "[DONE]") return ParsedSse(emptyList(), true)
+        if (trimmed == "[DONE]") {
+            val events = if (protocol == ApiProtocol.ANTHROPIC) {
+                anthropicState.finalizeEvents(::parseToolArguments)
+            } else {
+                emptyList()
+            }
+            return ParsedSse(events, true)
+        }
 
         val root = try {
             json.parseToJsonElement(trimmed)
@@ -578,7 +771,7 @@ class DefaultModelGateway(
 
         return when (protocol) {
             ApiProtocol.OPENAI -> parseOpenAiChunk(obj, apiKey)
-            ApiProtocol.ANTHROPIC -> parseAnthropicEvent(obj, apiKey)
+            ApiProtocol.ANTHROPIC -> parseAnthropicEvent(obj, apiKey, anthropicState)
         }
     }
 
@@ -623,34 +816,85 @@ class DefaultModelGateway(
                 }
             }
         }
+        val usage = obj["usage"] as? JsonObject
+        if (usage != null) {
+            parseOpenAiUsage(usage)?.let { events.add(ChatEvent.Usage(it)) }
+        }
         return ParsedSse(events, false)
     }
 
-    private fun parseAnthropicEvent(obj: JsonObject, apiKey: String): ParsedSse {
+    private fun parseOpenAiUsage(usage: JsonObject): TokenUsage? {
+        if (usage.isEmpty()) return null
+        val details = (usage["input_tokens_details"] as? JsonObject)
+            ?: (usage["prompt_tokens_details"] as? JsonObject)
+        val inputTokens = usage.number("prompt_tokens")
+            ?: usage.number("input_tokens")
+            ?: 0L
+        val outputTokens = usage.number("completion_tokens")
+            ?: usage.number("output_tokens")
+            ?: 0L
+        val cacheHitTokens = usage.number("prompt_cache_hit_tokens")
+            ?: details?.number("cached_tokens")
+            ?: details?.number("cache_read_tokens")
+            ?: 0L
+        val cacheMissTokens = usage.number("prompt_cache_miss_tokens")
+            ?: details?.number("cache_miss_tokens")
+            ?: 0L
+        val cacheWriteTokens = details?.number("cache_write_tokens")
+            ?: usage.number("prompt_cache_write_tokens")
+            ?: 0L
+        return TokenUsage(
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
+            cacheHitTokens = cacheHitTokens,
+            cacheMissTokens = cacheMissTokens,
+            cacheWriteTokens = cacheWriteTokens,
+        )
+    }
+
+    private fun parseAnthropicEvent(
+        obj: JsonObject,
+        apiKey: String,
+        state: AnthropicStreamState,
+    ): ParsedSse {
         val type = obj.str("type")
         val events = mutableListOf<ChatEvent>()
         var done = false
         when (type) {
             "error" -> throw ModelGatewayException("模型服务返回错误：${extractErrorElement(obj["error"], apiKey)}")
+            "message_start" -> {
+                val usage = (obj["message"] as? JsonObject)?.get("usage") as? JsonObject
+                    ?: obj["usage"] as? JsonObject
+                if (usage != null) state.updateUsage(usage)
+            }
+            "message_usage" -> {
+                val usage = obj["usage"] as? JsonObject
+                    ?: (obj["message"] as? JsonObject)?.get("usage") as? JsonObject
+                if (usage != null) state.updateUsage(usage)
+            }
             "content_block_start" -> {
                 val index = obj.int("index") ?: 0
                 val block = obj["content_block"] as? JsonObject
-                if (block?.str("type") == "tool_use") {
-                    val initialInput = block["input"] as? JsonObject
-                    val initialArguments = initialInput?.takeIf { it.isNotEmpty() }?.toString().orEmpty()
-                    events.add(
-                        ChatEvent.ToolCallDelta(
-                            index = index,
-                            id = block.str("id"),
-                            name = block.str("name"),
-                            argumentsDelta = initialArguments,
-                        ),
-                    )
+                if (block != null) {
+                    state.startBlock(index, block)
+                    if (block.str("type") == "tool_use") {
+                        val initialInput = block["input"] as? JsonObject
+                        val initialArguments = initialInput?.takeIf { it.isNotEmpty() }?.toString().orEmpty()
+                        events.add(
+                            ChatEvent.ToolCallDelta(
+                                index = index,
+                                id = block.str("id"),
+                                name = block.str("name"),
+                                argumentsDelta = initialArguments,
+                            ),
+                        )
+                    }
                 }
             }
             "content_block_delta" -> {
                 val index = obj.int("index") ?: 0
                 val delta = obj["delta"] as? JsonObject
+                if (delta != null) state.applyDelta(index, delta)
                 when (delta?.str("type")) {
                     "text_delta" -> delta.str("text")?.takeIf { it.isNotEmpty() }?.let {
                         events.add(ChatEvent.TextDelta(it))
@@ -667,6 +911,7 @@ class DefaultModelGateway(
                             ),
                         )
                     }
+                    "signature_delta" -> Unit
                     else -> {
                         delta?.str("text")?.takeIf { it.isNotEmpty() }?.let {
                             events.add(ChatEvent.TextDelta(it))
@@ -675,12 +920,14 @@ class DefaultModelGateway(
                 }
             }
             "message_delta" -> {
-                val stopReason = (obj["delta"] as? JsonObject)?.str("stop_reason")
-                if (!stopReason.isNullOrBlank()) {
-                    events.add(ChatEvent.Finished(stopReason))
-                }
+                val delta = obj["delta"] as? JsonObject
+                state.setStopReason(delta?.str("stop_reason"))
+                (obj["usage"] as? JsonObject)?.let { state.updateUsage(it) }
             }
-            "message_stop" -> done = true
+            "message_stop" -> {
+                events.addAll(state.finalizeEvents(::parseToolArguments))
+                done = true
+            }
             else -> Unit
         }
         return ParsedSse(events, done)
@@ -935,6 +1182,13 @@ class DefaultModelGateway(
         return content.toIntOrNull() ?: content.toDoubleOrNull()?.let { ceil(it).toInt() }
     }
 
+    private fun JsonObject.number(key: String): Long? {
+        val primitive = this[key] as? JsonPrimitive ?: return null
+        if (primitive is JsonNull) return null
+        val content = primitive.content.trim()
+        return content.toLongOrNull() ?: content.toDoubleOrNull()?.toLong()
+    }
+
     private suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
@@ -957,6 +1211,9 @@ class DefaultModelGateway(
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val DEFAULT_REASONING_LEVELS = listOf("low", "medium", "high")
+        private const val ANTHROPIC_MIN_THINKING_BUDGET = 1024
+        private val ANTHROPIC_DEFAULT_REASONING_LEVELS =
+            setOf("default", "auto", "none", "off", "disabled")
         private val json = Json {
             ignoreUnknownKeys = true
             isLenient = true

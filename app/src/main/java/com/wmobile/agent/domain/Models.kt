@@ -46,14 +46,16 @@ data class Session(
     val title: String,
     val workspaceId: String,
     val modelId: String,
+    val reasoningLevel: String? = null,
     val compressionThreshold: Float = 0.8f,
     val contextStartMessageId: Long? = null,
+    val instructionHashesJson: String = "{}",
     val createdAt: Long,
     val updatedAt: Long,
 )
 
 @Serializable
-enum class MessageRole { SYSTEM, USER, ASSISTANT, TOOL, SUMMARY }
+enum class MessageRole { SYSTEM, USER, ASSISTANT, TOOL, SUMMARY, REMINDER }
 
 @Serializable
 enum class MessageStatus { STREAMING, COMPLETE, ERROR }
@@ -77,6 +79,8 @@ data class Message(
     val role: MessageRole,
     val content: String = "",
     val reasoning: String = "",
+    val providerContentJson: String? = null,
+    val tokenUsage: TokenUsage? = null,
     val attachments: List<Attachment> = emptyList(),
     val toolCalls: List<ToolCall> = emptyList(),
     val toolCallId: String? = null,
@@ -84,6 +88,15 @@ data class Message(
     val toolArguments: String? = null,
     val status: MessageStatus = MessageStatus.COMPLETE,
     val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class TokenUsage(
+    val inputTokens: Long = 0,
+    val outputTokens: Long = 0,
+    val cacheHitTokens: Long = 0,
+    val cacheMissTokens: Long = 0,
+    val cacheWriteTokens: Long = 0,
 )
 
 @Serializable

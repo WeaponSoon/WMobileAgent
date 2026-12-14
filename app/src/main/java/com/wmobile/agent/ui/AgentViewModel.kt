@@ -361,15 +361,19 @@ class AgentViewModel(
         }
     }
 
-    fun createSession(workspaceId: String, modelId: String, compressionThreshold: Float) {
+    fun createSession(
+        workspaceId: String,
+        modelId: String,
+        compressionThreshold: Float,
+        reasoningLevel: String?,
+    ) {
         viewModelScope.launch {
             try {
                 if (repository.getWorkspace(workspaceId) == null) {
                     throw IllegalArgumentException("所选工作区不存在")
                 }
-                if (repository.getModel(modelId) == null) {
-                    throw IllegalArgumentException("所选模型不存在")
-                }
+                val model = repository.getModel(modelId)
+                    ?: throw IllegalArgumentException("所选模型不存在")
                 val now = System.currentTimeMillis()
                 val title = "新会话 " + SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(now))
                 val session = Session(
@@ -377,6 +381,7 @@ class AgentViewModel(
                     title = title,
                     workspaceId = workspaceId,
                     modelId = modelId,
+                    reasoningLevel = resolveReasoningLevel(model, reasoningLevel),
                     compressionThreshold = compressionThreshold.coerceIn(0.2f, 0.95f),
                     createdAt = now,
                     updatedAt = now,
@@ -390,17 +395,22 @@ class AgentViewModel(
         }
     }
 
-    fun updateSession(sessionId: String, modelId: String, compressionThreshold: Float) {
+    fun updateSession(
+        sessionId: String,
+        modelId: String,
+        compressionThreshold: Float,
+        reasoningLevel: String?,
+    ) {
         viewModelScope.launch {
             try {
                 val session = repository.getSession(sessionId)
                     ?: throw IllegalStateException("会话不存在")
-                if (repository.getModel(modelId) == null) {
-                    throw IllegalArgumentException("所选模型不存在")
-                }
+                val model = repository.getModel(modelId)
+                    ?: throw IllegalArgumentException("所选模型不存在")
                 repository.saveSession(
                     session.copy(
                         modelId = modelId,
+                        reasoningLevel = resolveReasoningLevel(model, reasoningLevel),
                         compressionThreshold = compressionThreshold.coerceIn(0.2f, 0.95f),
                         updatedAt = System.currentTimeMillis(),
                     )
@@ -412,6 +422,9 @@ class AgentViewModel(
             }
         }
     }
+
+    private fun resolveReasoningLevel(model: ModelConfig, level: String?): String? =
+        level?.trim()?.takeIf { it.isNotEmpty() && it in model.reasoningLevels }
 
     fun deleteSession(sessionId: String) {
         viewModelScope.launch {
