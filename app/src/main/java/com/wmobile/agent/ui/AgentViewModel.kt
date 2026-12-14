@@ -442,27 +442,29 @@ class AgentViewModel(
             try {
                 val workspaceSessions = repository.observeSessions().first()
                     .filter { it.workspaceId == workspaceId }
+                val activeIds = sessionManager.activeSessionIds.value
+                val now = System.currentTimeMillis()
                 workspaceSessions.forEach { session ->
-                    runCatching { sessionManager.stop(session.id) }
+                    if (session.id in activeIds) {
+                        runCatching { sessionManager.stop(session.id) }
+                    }
+                    repository.saveSession(
+                        session.copy(
+                            archived = true,
+                            updatedAt = now,
+                        )
+                    )
                     if (_selectedSessionId.value == session.id) {
                         selectSession(null)
                     }
                     drafts.remove(session.id)
-                }
-                val selectedId = _selectedSessionId.value
-                if (selectedId != null) {
-                    val selectedSession = repository.getSession(selectedId)
-                    if (selectedSession?.workspaceId == workspaceId) {
-                        selectSession(null)
-                        drafts.remove(selectedId)
-                    }
                 }
                 if (_fileBrowserSession.value?.workspace?.id == workspaceId) {
                     closeFileBrowser()
                 }
                 repository.deleteWorkspace(workspaceId)
                 workspaceCheckTick.update { it + 1 }
-                toast("已删除工作区")
+                toast("已删除工作区，关联会话已归档")
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 _snackbarEvents.tryEmit("删除工作区失败：${t.message ?: "未知错误"}")
@@ -535,6 +537,10 @@ class AgentViewModel(
             try {
                 val session = repository.getSession(sessionId)
                     ?: throw IllegalStateException("会话不存在")
+                if (session.archived) {
+                    toast("已归档，仅供查看")
+                    return@launch
+                }
                 val model = repository.getModel(modelId)
                     ?: throw IllegalArgumentException("所选模型不存在")
                 repository.saveSession(
@@ -578,9 +584,16 @@ class AgentViewModel(
     }
 
     fun compressSession(sessionId: String) {
-        runCatching { sessionManager.compress(sessionId) }
-            .onSuccess { toast("正在压缩会话上下文") }
-            .onFailure { toast("压缩上下文失败：${it.message ?: "未知错误"}") }
+        viewModelScope.launch {
+            val session = runCatching { repository.getSession(sessionId) }.getOrNull()
+            if (session?.archived == true) {
+                toast("已归档，仅供查看")
+                return@launch
+            }
+            runCatching { sessionManager.compress(sessionId) }
+                .onSuccess { toast("正在压缩会话上下文") }
+                .onFailure { toast("压缩上下文失败：${it.message ?: "未知错误"}") }
+        }
     }
 
     // endregion
@@ -614,17 +627,26 @@ class AgentViewModel(
             toast("请输入消息或添加附件")
             return
         }
-        try {
-            sessionManager.sendMessage(
-                sessionId = sessionId,
-                draft = UserMessageDraft(text = text.trim(), attachments = attachments),
-            )
-            _composerText.value = ""
-            _composerAttachments.value = emptyList()
-            drafts.remove(sessionId)
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            _snackbarEvents.tryEmit("发送失败：${t.message ?: "未知错误"}")
+        viewModelScope.launch {
+            try {
+                val session = repository.getSession(sessionId)
+                if (session?.archived == true) {
+                    toast("已归档，仅供查看")
+                    return@launch
+                }
+                sessionManager.sendMessage(
+                    sessionId = sessionId,
+                    draft = UserMessageDraft(text = text.trim(), attachments = attachments),
+                )
+                if (_selectedSessionId.value == sessionId) {
+                    _composerText.value = ""
+                    _composerAttachments.value = emptyList()
+                }
+                drafts.remove(sessionId)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _snackbarEvents.tryEmit("发送失败：${t.message ?: "未知错误"}")
+            }
         }
     }
 
@@ -632,6 +654,10 @@ class AgentViewModel(
         val sessionId = _selectedSessionId.value
         if (sessionId == null) {
             toast("请先选择会话")
+            return
+        }
+        if (sessions.value.firstOrNull { it.id == sessionId }?.archived == true) {
+            toast("已归档，仅供查看")
             return
         }
         if (files.isEmpty()) return
@@ -955,6 +981,40 @@ class AgentViewModel(
         }
     }
 
+    fun renameFileBrowserItem(item: FileItem, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) {
+            toast("请输入名称")
+            return
+        }
+        val current = _fileBrowserSession.value ?: return
+        val clearCopySource = current.copySource?.let { source ->
+            source.mode == current.mode &&
+                source.workspaceId == current.workspace?.id &&
+                source.item.path == item.path
+        } == true
+        withFileBrowserOperation(
+            failurePrefix = "重命名失败",
+            successMessage = "已重命名：$trimmed",
+            onSuccess = {
+                if (clearCopySource) {
+                    val now = _fileBrowserSession.value
+                    if (now != null && now.copySource?.item?.path == item.path) {
+                        _fileBrowserSession.value = now.copy(copySource = null)
+                    }
+                }
+            },
+        ) { session ->
+            when (session.mode) {
+                FileBrowserMode.PRIVATE -> fileBrowser.renamePrivate(item, trimmed)
+                FileBrowserMode.WORKSPACE -> {
+                    val workspace = session.workspace ?: throw IllegalStateException("工作区不存在")
+                    fileBrowser.renameWorkspaceFile(workspace, item, trimmed)
+                }
+            }
+        }
+    }
+
     fun copyFileBrowserItem(item: FileItem) {
         val current = _fileBrowserSession.value ?: return
         _fileBrowserSession.value = current.copy(
@@ -1089,6 +1149,7 @@ class AgentViewModel(
     private fun withFileBrowserOperation(
         failurePrefix: String,
         successMessage: String? = null,
+        onSuccess: (() -> Unit)? = null,
         operation: suspend (FileBrowserSession) -> Unit,
     ) {
         val current = _fileBrowserSession.value ?: return
@@ -1113,6 +1174,7 @@ class AgentViewModel(
                         error = null,
                     )
                 }
+                onSuccess?.invoke()
                 if (successMessage != null) toast(successMessage)
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t

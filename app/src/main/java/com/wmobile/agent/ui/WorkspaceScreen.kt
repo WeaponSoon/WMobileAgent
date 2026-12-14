@@ -235,7 +235,7 @@ fun WorkspaceScreen(viewModel: AgentViewModel) {
             text = {
                 Text(
                     "确定删除工作区“${targetDelete.name}”吗？\n" +
-                        "仅移除工作区记录，不会删除实际目录；关联会话将停止并删除。",
+                        "仅移除工作区记录，不会删除实际目录；关联会话将停止并归档，仅供查看。",
                 )
             },
             confirmButton = {

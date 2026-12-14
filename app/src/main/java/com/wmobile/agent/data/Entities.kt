@@ -18,14 +18,6 @@ data class WorkspaceEntity(
 
 @Entity(
     tableName = "sessions",
-    foreignKeys = [
-        ForeignKey(
-            entity = WorkspaceEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["workspaceId"],
-            onDelete = ForeignKey.CASCADE,
-        ),
-    ],
     indices = [Index("workspaceId")],
 )
 data class SessionEntity(
@@ -38,6 +30,8 @@ data class SessionEntity(
     val contextStartMessageId: Long?,
     @ColumnInfo(defaultValue = "'{}'")
     val instructionHashesJson: String = "{}",
+    @ColumnInfo(defaultValue = "0")
+    val archived: Boolean = false,
     val createdAt: Long,
     val updatedAt: Long,
 )

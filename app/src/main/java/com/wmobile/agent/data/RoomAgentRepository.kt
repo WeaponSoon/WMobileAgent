@@ -144,6 +144,7 @@ class RoomAgentRepository(
         compressionThreshold = compressionThreshold,
         contextStartMessageId = contextStartMessageId,
         instructionHashesJson = instructionHashesJson,
+        archived = archived,
         createdAt = createdAt,
         updatedAt = updatedAt,
     )
@@ -157,6 +158,7 @@ class RoomAgentRepository(
         compressionThreshold = compressionThreshold,
         contextStartMessageId = contextStartMessageId,
         instructionHashesJson = instructionHashesJson,
+        archived = archived,
         createdAt = createdAt,
         updatedAt = updatedAt,
     )

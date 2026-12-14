@@ -196,6 +196,64 @@ class FileBrowserRepository(
             }
         }
 
+    suspend fun renamePrivate(item: FileItem, newName: String): FileItem =
+        withContext(Dispatchers.IO) {
+            val source = validatePrivate(File(item.path))
+            if (source == privateRoot) throw SecurityException("禁止重命名私有根目录")
+            if (!source.exists()) throw FileNotFoundException("文件不存在: ${source.absolutePath}")
+            val safeName = sanitizeFileName(newName)
+            val parent = source.parentFile
+                ?: throw SecurityException("禁止重命名私有根目录")
+            val target = validatePrivate(File(parent, safeName))
+            if (target == source) return@withContext toPrivateItem(source)
+            if (target.exists()) throw IOException("目标已存在: $safeName")
+            if (!source.renameTo(target)) throw IOException("无法重命名: ${source.name}")
+            toPrivateItem(validatePrivate(target))
+        }
+
+    suspend fun renameWorkspaceFile(
+        workspace: Workspace,
+        item: FileItem,
+        newName: String,
+    ): FileItem = withContext(Dispatchers.IO) {
+        if (workspace.hasSafTree()) {
+            val parts = normalizeSafeRelative(item.path)
+            if (parts.isEmpty()) throw SecurityException("禁止重命名工作区根目录")
+            val sourceDoc = resolveSafDocument(workspace, parts)
+                ?: throw FileNotFoundException("工作区中不存在文件: ${item.path}")
+            val safeName = sanitizeFileName(newName)
+            val parentParts = parts.dropLast(1)
+            val parentDir = resolveSafDirectory(workspace, parentParts)
+            val existing = parentDir.findFile(safeName)
+            if (existing != null && existing.uri != sourceDoc.uri) {
+                throw IOException("目标已存在: $safeName")
+            }
+            if (existing != null) {
+                return@withContext toSafItem(sourceDoc, parts.joinToString("/"))
+            }
+            if (!sourceDoc.renameTo(safeName)) {
+                throw IOException("无法重命名: ${sourceDoc.name ?: item.name}")
+            }
+            val newParts = parentParts + safeName
+            val newPath = newParts.joinToString("/")
+            val renamed = resolveSafDocument(workspace, newParts) ?: sourceDoc
+            toSafItem(renamed, newPath)
+        } else {
+            val root = workspaceRootFile(workspace)
+            val source = resolveWorkspaceItemFile(root, item)
+            if (source == root) throw SecurityException("禁止重命名工作区根目录")
+            if (!source.exists()) throw FileNotFoundException("文件不存在: ${source.absolutePath}")
+            val safeName = sanitizeFileName(newName)
+            val parent = source.parentFile
+                ?: throw SecurityException("禁止重命名工作区根目录")
+            val target = validateWorkspace(root, File(parent, safeName))
+            if (target == source) return@withContext toWorkspaceFileItem(source)
+            if (target.exists()) throw IOException("目标已存在: $safeName")
+            if (!source.renameTo(target)) throw IOException("无法重命名: ${source.name}")
+            toWorkspaceFileItem(validateWorkspace(root, target))
+        }
+    }
+
     suspend fun copyPrivate(source: FileItem, destinationDir: String): FileItem =
         withContext(Dispatchers.IO) {
             val sourceFile = validatePrivate(File(source.path))

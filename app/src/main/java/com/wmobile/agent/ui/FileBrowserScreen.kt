@@ -69,6 +69,7 @@ fun FileBrowserScreen(
     val context = LocalContext.current
     var showNewFileDialog by remember { mutableStateOf(false) }
     var showNewDirDialog by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<FileItem?>(null) }
     var deleteTarget by remember { mutableStateOf<FileItem?>(null) }
 
     val title = when {
@@ -281,6 +282,7 @@ fun FileBrowserScreen(
                                 onOpenWith = { viewModel.openFileBrowserItem(context, item) },
                                 onShare = { viewModel.shareFileBrowserItem(context, item) },
                                 onCopy = { viewModel.copyFileBrowserItem(item) },
+                                onRename = { renameTarget = item },
                                 onDelete = { deleteTarget = item },
                             )
                         }
@@ -342,6 +344,18 @@ fun FileBrowserScreen(
         )
     }
 
+    val targetRename = renameTarget
+    if (targetRename != null) {
+        RenameFileDialog(
+            item = targetRename,
+            onDismiss = { renameTarget = null },
+            onRename = { newName ->
+                viewModel.renameFileBrowserItem(targetRename, newName)
+                renameTarget = null
+            },
+        )
+    }
+
     val target = deleteTarget
     if (target != null) {
         AlertDialog(
@@ -383,6 +397,7 @@ private fun FileItemRow(
     onOpenWith: () -> Unit,
     onShare: () -> Unit,
     onCopy: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -472,6 +487,13 @@ private fun FileItemRow(
                         onClick = {
                             menuExpanded = false
                             onCopy()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("重命名") },
+                        onClick = {
+                            menuExpanded = false
+                            onRename()
                         },
                     )
                     DropdownMenuItem(
@@ -603,6 +625,62 @@ private fun NewDirectoryDialog(
                 },
             ) {
                 Text("创建")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
+}
+
+@Composable
+private fun RenameFileDialog(
+    item: FileItem,
+    onDismiss: () -> Unit,
+    onRename: (String) -> Unit,
+) {
+    var name by rememberSaveable(item.path) { mutableStateOf(item.name) }
+    var errorText by rememberSaveable(item.path) { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (item.isDirectory) "重命名目录" else "重命名文件") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        name = it
+                        errorText = null
+                    },
+                    label = { Text("新名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val error = errorText
+                if (error != null) {
+                    Text(
+                        text = error,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = name.trim()
+                    if (trimmed.isEmpty()) {
+                        errorText = "请输入名称"
+                    } else {
+                        onRename(trimmed)
+                    }
+                },
+            ) {
+                Text("重命名")
             }
         },
         dismissButton = {

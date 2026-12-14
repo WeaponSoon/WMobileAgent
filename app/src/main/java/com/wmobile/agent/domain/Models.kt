@@ -51,6 +51,7 @@ data class Session(
     val compressionThreshold: Float = 0.8f,
     val contextStartMessageId: Long? = null,
     val instructionHashesJson: String = "{}",
+    val archived: Boolean = false,
     val createdAt: Long,
     val updatedAt: Long,
 )

@@ -16,7 +16,7 @@ import java.io.File
         ProviderEntity::class,
         ModelEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class AgentDatabase : RoomDatabase() {
@@ -49,6 +49,121 @@ abstract class AgentDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sessions_new` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `workspaceId` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `reasoningLevel` TEXT,
+                        `compressionThreshold` REAL NOT NULL,
+                        `contextStartMessageId` INTEGER,
+                        `instructionHashesJson` TEXT NOT NULL DEFAULT '{}',
+                        `archived` INTEGER NOT NULL DEFAULT 0,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `sessions_new` (
+                        `id`, `title`, `workspaceId`, `modelId`, `reasoningLevel`,
+                        `compressionThreshold`, `contextStartMessageId`, `instructionHashesJson`,
+                        `archived`, `createdAt`, `updatedAt`
+                    )
+                    SELECT
+                        `id`, `title`, `workspaceId`, `modelId`, `reasoningLevel`,
+                        `compressionThreshold`, `contextStartMessageId`, `instructionHashesJson`,
+                        0, `createdAt`, `updatedAt`
+                    FROM `sessions`
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `messages_backup` (
+                        `id` INTEGER NOT NULL,
+                        `sessionId` TEXT NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `reasoning` TEXT NOT NULL,
+                        `providerContentJson` TEXT,
+                        `tokenUsageJson` TEXT,
+                        `attachmentsJson` TEXT NOT NULL,
+                        `toolCallsJson` TEXT NOT NULL,
+                        `toolCallId` TEXT,
+                        `toolName` TEXT,
+                        `toolArguments` TEXT,
+                        `status` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `messages_backup` (
+                        `id`, `sessionId`, `role`, `content`, `reasoning`,
+                        `providerContentJson`, `tokenUsageJson`, `attachmentsJson`, `toolCallsJson`,
+                        `toolCallId`, `toolName`, `toolArguments`, `status`, `createdAt`
+                    )
+                    SELECT
+                        `id`, `sessionId`, `role`, `content`, `reasoning`,
+                        `providerContentJson`, `tokenUsageJson`, `attachmentsJson`, `toolCallsJson`,
+                        `toolCallId`, `toolName`, `toolArguments`, `status`, `createdAt`
+                    FROM `messages`
+                    """.trimIndent(),
+                )
+                // Drop the child table first while foreign keys are enabled: dropping
+                // `sessions` with `messages` still referencing it would cascade-delete messages.
+                db.execSQL("DROP TABLE `messages`")
+                db.execSQL("DROP TABLE `sessions`")
+                db.execSQL("ALTER TABLE `sessions_new` RENAME TO `sessions`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sessions_workspaceId` ON `sessions` (`workspaceId`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `messages` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `sessionId` TEXT NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `reasoning` TEXT NOT NULL,
+                        `providerContentJson` TEXT,
+                        `tokenUsageJson` TEXT,
+                        `attachmentsJson` TEXT NOT NULL,
+                        `toolCallsJson` TEXT NOT NULL,
+                        `toolCallId` TEXT,
+                        `toolName` TEXT,
+                        `toolArguments` TEXT,
+                        `status` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `messages` (
+                        `id`, `sessionId`, `role`, `content`, `reasoning`,
+                        `providerContentJson`, `tokenUsageJson`, `attachmentsJson`, `toolCallsJson`,
+                        `toolCallId`, `toolName`, `toolArguments`, `status`, `createdAt`
+                    )
+                    SELECT
+                        `id`, `sessionId`, `role`, `content`, `reasoning`,
+                        `providerContentJson`, `tokenUsageJson`, `attachmentsJson`, `toolCallsJson`,
+                        `toolCallId`, `toolName`, `toolArguments`, `status`, `createdAt`
+                    FROM `messages_backup`
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_sessionId` ON `messages` (`sessionId`)")
+                db.execSQL("DROP TABLE `messages_backup`")
+            }
+        }
+
         @Volatile
         private var instance: AgentDatabase? = null
 
@@ -67,7 +182,7 @@ abstract class AgentDatabase : RoomDatabase() {
                 }
             }
             return Room.databaseBuilder(appContext, AgentDatabase::class.java, dbFile.absolutePath)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
         }
     }

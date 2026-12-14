@@ -72,6 +72,9 @@ class DefaultSessionManager(
                     appendSystemError(sessionId, "无法压缩上下文：会话不存在")
                     return@launchSessionTask
                 }
+                if (session.archived) {
+                    return@launchSessionTask
+                }
                 val model = repository.getModel(session.modelId)
                 if (model == null) {
                     appendSystemError(sessionId, "无法压缩上下文：未找到模型配置（${session.modelId}）")
@@ -167,6 +170,9 @@ class DefaultSessionManager(
             val session = repository.getSession(sessionId)
             if (session == null) {
                 appendSystemError(sessionId, "无法发送消息：会话不存在")
+                return
+            }
+            if (session.archived) {
                 return
             }
             val model = repository.getModel(session.modelId)

@@ -134,6 +134,7 @@ fun ChatScreen(
     val model = models.firstOrNull { it.id == session.modelId }
     val providerName = providers.firstOrNull { it.id == model?.providerId }?.name
     val isActive = sessionId in activeSessionIds
+    val isArchived = session.archived
     var showEditDialog by rememberSaveable(sessionId) { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -177,6 +178,7 @@ fun ChatScreen(
                             session.reasoningLevel?.takeIf { it.isNotBlank() }?.let {
                                 append(" · 思考强度 ").append(reasoningLevelLabel(it))
                             }
+                            if (isArchived) append(" · 已归档")
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -191,8 +193,10 @@ fun ChatScreen(
                 }
             },
             actions = {
-                IconButton(onClick = { showEditDialog = true }) {
-                    Icon(Icons.Default.Edit, contentDescription = "编辑会话设置")
+                if (!isArchived) {
+                    IconButton(onClick = { showEditDialog = true }) {
+                        Icon(Icons.Default.Edit, contentDescription = "编辑会话设置")
+                    }
                 }
             },
         )
@@ -211,11 +215,13 @@ fun ChatScreen(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            TextButton(
-                onClick = { viewModel.compressSession(sessionId) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-            ) {
-                Text("压缩上下文")
+            if (!isArchived) {
+                TextButton(
+                    onClick = { viewModel.compressSession(sessionId) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text("压缩上下文")
+                }
             }
         }
 
@@ -255,6 +261,20 @@ fun ChatScreen(
         )
 
         HorizontalDivider()
+
+        if (isArchived) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "已归档，仅供查看",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                )
+            }
+        } else {
 
         if (composerAttachments.isNotEmpty()) {
             LazyRow(
@@ -326,10 +346,11 @@ fun ChatScreen(
                 Icon(Icons.Default.Send, contentDescription = "发送")
             }
         }
+        }
     }
     }
 
-    if (showEditDialog) {
+    if (showEditDialog && !isArchived) {
         EditSessionDialog(
             session = session,
             models = models,
@@ -343,7 +364,7 @@ fun ChatScreen(
     }
 
     val pendingText = pendingTextImport
-    if (pendingText != null) {
+    if (pendingText != null && !isArchived) {
         AlertDialog(
             onDismissRequest = { viewModel.skipPendingTextImport() },
             title = { Text("添加文本文件") },
