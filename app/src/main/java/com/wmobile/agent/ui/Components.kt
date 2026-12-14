@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.DropdownMenu
@@ -136,33 +137,35 @@ fun MarkdownText(
         contentColorProvider = { color },
     ) {
         CompositionLocalProvider(LocalMarkdownTextStyle provides baseStyle) {
-            BasicRichText(
-                modifier = modifier,
-                style = RichTextStyle(
-                    codeBlockStyle = CodeBlockStyle(
-                        textStyle = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            color = codeTextColor,
-                            fontSize = 13.sp,
+            SelectionContainer {
+                BasicRichText(
+                    modifier = modifier,
+                    style = RichTextStyle(
+                        codeBlockStyle = CodeBlockStyle(
+                            textStyle = TextStyle(
+                                fontFamily = FontFamily.Monospace,
+                                color = codeTextColor,
+                                fontSize = 13.sp,
+                            ),
+                            modifier = Modifier.background(
+                                color = codeBackground,
+                                shape = RoundedCornerShape(6.dp),
+                            ),
+                            padding = 10.sp,
                         ),
-                        modifier = Modifier.background(
-                            color = codeBackground,
-                            shape = RoundedCornerShape(6.dp),
+                        stringStyle = RichTextStringStyle(
+                            codeStyle = androidx.compose.ui.text.SpanStyle(
+                                fontFamily = FontFamily.Monospace,
+                                background = codeBackground,
+                            ),
                         ),
-                        padding = 10.sp,
                     ),
-                    stringStyle = RichTextStringStyle(
-                        codeStyle = androidx.compose.ui.text.SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            background = codeBackground,
-                        ),
-                    ),
-                ),
-            ) {
-                Markdown(
-                    content = content,
-                    onLinkClicked = linkHandler?.let { handler -> { url -> handler(url) } },
-                )
+                ) {
+                    Markdown(
+                        content = content,
+                        onLinkClicked = linkHandler?.let { handler -> { url -> handler(url) } },
+                    )
+                }
             }
         }
     }

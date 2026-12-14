@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -679,15 +680,17 @@ private fun ExpandableReasoning(
             }
             if (expanded) {
                 HorizontalDivider()
-                Text(
-                    text = reasoning,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 260.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(8.dp),
-                )
+                SelectionContainer {
+                    Text(
+                        text = reasoning,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(8.dp),
+                    )
+                }
             }
         }
     }
@@ -747,15 +750,17 @@ private fun ToolCallCard(
                         shape = RoundedCornerShape(6.dp),
                         color = MaterialTheme.colorScheme.surface,
                     ) {
-                        Text(
-                            text = call.argumentsJson.ifBlank { "（无参数）" },
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(8.dp),
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = call.argumentsJson.ifBlank { "（无参数）" },
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(8.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -814,15 +819,17 @@ private fun ToolResultBubble(message: Message) {
                 }
                 if (expanded) {
                     HorizontalDivider()
-                    Text(
-                        text = message.content.ifBlank { "（空结果）" },
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(10.dp),
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = message.content.ifBlank { "（空结果）" },
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(10.dp),
+                        )
+                    }
                 }
             }
         }
