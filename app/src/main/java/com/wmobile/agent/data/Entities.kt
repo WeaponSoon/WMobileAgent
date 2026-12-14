@@ -1,0 +1,102 @@
+package com.wmobile.agent.data
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "workspaces")
+data class WorkspaceEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val rootPath: String,
+    val isPublic: Boolean,
+    val createdAt: Long,
+)
+
+@Entity(
+    tableName = "sessions",
+    foreignKeys = [
+        ForeignKey(
+            entity = WorkspaceEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["workspaceId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("workspaceId")],
+)
+data class SessionEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val workspaceId: String,
+    val modelId: String,
+    val compressionThreshold: Float,
+    val contextStartMessageId: Long?,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+@Entity(
+    tableName = "messages",
+    foreignKeys = [
+        ForeignKey(
+            entity = SessionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["sessionId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("sessionId")],
+)
+data class MessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: String,
+    val role: String,
+    val content: String,
+    val reasoning: String,
+    val attachmentsJson: String,
+    val toolCallsJson: String,
+    val toolCallId: String?,
+    val toolName: String?,
+    val toolArguments: String?,
+    val status: String,
+    val createdAt: Long,
+)
+
+@Entity(tableName = "providers")
+data class ProviderEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val protocol: String,
+    val baseUrl: String,
+    val modelsUrl: String,
+    val encryptedApiKey: String,
+    val headersJson: String,
+    val userAgent: String,
+)
+
+@Entity(
+    tableName = "models",
+    foreignKeys = [
+        ForeignKey(
+            entity = ProviderEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["providerId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("providerId")],
+)
+data class ModelEntity(
+    @PrimaryKey val id: String,
+    val providerId: String,
+    val remoteId: String,
+    val displayName: String,
+    val reasoningLevelsJson: String,
+    val maxOutputTokens: Int,
+    val contextWindow: Int,
+    val supportsImages: Boolean,
+    val supportsAudio: Boolean,
+    val supportsVideo: Boolean,
+)

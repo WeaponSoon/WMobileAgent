@@ -1,0 +1,51 @@
+package com.wmobile.agent.tools
+
+import com.chaquo.python.Python
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import java.io.File
+import java.io.IOException
+
+class PythonExecTool : AgentTool {
+    override val definition: ToolDefinition = ToolDefinition(
+        name = "python_exec",
+        description = "在应用内通过 Chaquopy 执行 Python 3 脚本（进程内运行，不启动外部进程）。" +
+            "脚本工作目录为当前工作区，返回 JSON（含 ok/stdout/stderr/error）。" +
+            "已安装 python-docx、openpyxl、python-pptx，可直接 import docx/openpyxl/pptx 操作 Office 文件。",
+        parameters = objectSchema(
+            properties = mapOf(
+                "script" to stringSchema("要执行的 Python 3 脚本源码"),
+            ),
+            required = listOf("script"),
+        ),
+    )
+
+    override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolResult = runIoTool {
+        val script = arguments.requireString("script")
+        val workspace = File(context.workspace.rootPath).canonicalFile
+        if (!workspace.exists() && !workspace.mkdirs() && !workspace.exists()) {
+            throw IOException("无法创建工作区目录：${workspace.path}")
+        }
+
+        val module = try {
+            Python.getInstance().getModule("agent_bridge")
+        } catch (e: IllegalStateException) {
+            throw IllegalStateException(
+                "Python 运行环境未初始化：${e.message ?: "请先在 Application 中调用 Python.start(AndroidPlatform(this))"}",
+                e,
+            )
+        }
+
+        val raw = module.callAttr("run_script", script, workspace.path).toString()
+        val parsed = try {
+            Json.parseToJsonElement(raw).jsonObject
+        } catch (e: Exception) {
+            return@runIoTool ToolResult("Python 返回了无法解析的结果：$raw", isError = true)
+        }
+        val ok = (parsed["ok"] as? JsonPrimitive)?.booleanOrNull ?: false
+        ToolResult(raw, isError = !ok)
+    }
+}

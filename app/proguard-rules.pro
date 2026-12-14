@@ -1,0 +1,3 @@
+-keep class org.eclipse.jgit.** { *; }
+-dontwarn org.eclipse.jgit.**
+-dontwarn java.lang.management.**

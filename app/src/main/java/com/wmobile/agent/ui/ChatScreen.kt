@@ -1,0 +1,1079 @@
+package com.wmobile.agent.ui
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import com.wmobile.agent.domain.Attachment
+import com.wmobile.agent.domain.AttachmentKind
+import com.wmobile.agent.domain.Message
+import com.wmobile.agent.domain.MessageRole
+import com.wmobile.agent.domain.MessageStatus
+import com.wmobile.agent.domain.ProviderConfig
+import com.wmobile.agent.domain.ToolCall
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(
+    viewModel: AgentViewModel,
+    sessionId: String,
+) {
+    val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    val workspaces by viewModel.workspaces.collectAsStateWithLifecycle()
+    val models by viewModel.models.collectAsStateWithLifecycle()
+    val providers by viewModel.providers.collectAsStateWithLifecycle()
+    val messages by viewModel.messages.collectAsStateWithLifecycle()
+    val activeSessionIds by viewModel.activeSessionIds.collectAsStateWithLifecycle()
+    val composerText by viewModel.composerText.collectAsStateWithLifecycle()
+    val composerAttachments by viewModel.composerAttachments.collectAsStateWithLifecycle()
+    val isImporting by viewModel.isImportingAttachments.collectAsStateWithLifecycle()
+    val pendingTextImport by viewModel.pendingTextImport.collectAsStateWithLifecycle()
+
+    val session = sessions.firstOrNull { it.id == sessionId }
+    if (session == null) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            TopAppBar(
+                title = { Text("会话") },
+                navigationIcon = {
+                    IconButton(onClick = { viewModel.selectSession(null) }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+            )
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator()
+            }
+        }
+        return
+    }
+
+    val workspace = workspaces.firstOrNull { it.id == session.workspaceId }
+    val model = models.firstOrNull { it.id == session.modelId }
+    val providerName = providers.firstOrNull { it.id == model?.providerId }?.name
+    val isActive = sessionId in activeSessionIds
+    var showEditDialog by rememberSaveable(sessionId) { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val picked = withContext(Dispatchers.IO) {
+                    resolvePickedFiles(context, uris)
+                }
+                viewModel.onFilesPicked(picked)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+    ) {
+        TopAppBar(
+            title = {
+                Column {
+                    Text(
+                        text = session.title.ifBlank { "未命名会话" },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${workspace?.name ?: "未知工作区"} · ${model?.displayName ?: "未配置模型"}${providerName?.let { " · $it" } ?: ""}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            },
+            navigationIcon = {
+                IconButton(onClick = { viewModel.selectSession(null) }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回会话列表")
+                }
+            },
+            actions = {
+                IconButton(onClick = { showEditDialog = true }) {
+                    Icon(Icons.Default.Edit, contentDescription = "编辑会话设置")
+                }
+            },
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = workspace?.rootPath ?: "未知工作区路径",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(
+                onClick = { viewModel.compressSession(sessionId) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text("压缩上下文")
+            }
+        }
+
+        if (isActive) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "运行中 · 并行 ${activeSessionIds.size} 个会话",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { viewModel.stopSession(sessionId) }) {
+                        Text("停止运行", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
+                }
+            }
+        }
+
+        MessageList(
+            messages = messages,
+            sessionId = sessionId,
+            modifier = Modifier.weight(1f),
+        )
+
+        HorizontalDivider()
+
+        if (composerAttachments.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(composerAttachments) { index, attachment ->
+                    ComposerAttachmentChip(
+                        attachment = attachment,
+                        onRemove = { viewModel.removeComposerAttachment(index) },
+                    )
+                }
+            }
+        }
+
+        if (isImporting) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "正在导入附件…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        if (composerAttachments.any { it.kind == AttachmentKind.IMAGE } && model?.supportsImages == false) {
+            Text(
+                text = "当前模型不支持图片输入，发送时会将图片作为文件路径提供",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
+                Icon(Icons.Default.AttachFile, contentDescription = "添加附件")
+            }
+            OutlinedTextField(
+                value = composerText,
+                onValueChange = viewModel::onComposerTextChange,
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("输入消息…") },
+                maxLines = 6,
+            )
+            Spacer(Modifier.width(4.dp))
+            IconButton(
+                onClick = { viewModel.sendMessage() },
+                enabled = !isImporting &&
+                    pendingTextImport == null &&
+                    (composerText.isNotBlank() || composerAttachments.isNotEmpty()),
+            ) {
+                Icon(Icons.Default.Send, contentDescription = "发送")
+            }
+        }
+    }
+
+    if (showEditDialog) {
+        EditSessionDialog(
+            session = session,
+            models = models,
+            providers = providers,
+            onDismiss = { showEditDialog = false },
+            onSave = { modelId, threshold ->
+                viewModel.updateSession(sessionId, modelId, threshold)
+                showEditDialog = false
+            },
+        )
+    }
+
+    val pendingText = pendingTextImport
+    if (pendingText != null) {
+        AlertDialog(
+            onDismissRequest = { viewModel.skipPendingTextImport() },
+            title = { Text("添加文本文件") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "文件：${pendingText.file.displayName}",
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "加入路径：仅记录文件路径。\n加入内容：读取文本内容并加入上下文。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = { viewModel.skipPendingTextImport() },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Text("取消")
+                    }
+                    TextButton(
+                        onClick = { viewModel.resolvePendingTextImport(false) },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Text("加入路径")
+                    }
+                    TextButton(
+                        onClick = { viewModel.resolvePendingTextImport(true) },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Text("加入内容")
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun MessageList(
+    messages: List<Message>,
+    sessionId: String,
+    modifier: Modifier = Modifier,
+) {
+    val listState = rememberLazyListState()
+    var followBottom by remember(sessionId) { mutableStateOf(true) }
+    var userScrolling by remember(sessionId) { mutableStateOf(false) }
+
+    LaunchedEffect(listState, sessionId) {
+        launch {
+            listState.interactionSource.interactions.collect { interaction ->
+                if (interaction is DragInteraction.Start) {
+                    userScrolling = true
+                }
+            }
+        }
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val last = layout.visibleItemsInfo.lastOrNull()
+            val atBottom = layout.totalItemsCount == 0 ||
+                (last != null &&
+                    last.index >= layout.totalItemsCount - 1 &&
+                    last.offset + last.size >= layout.viewportEndOffset - 4)
+            Triple(listState.isScrollInProgress, userScrolling, atBottom)
+        }.collect { (inProgress, scrollingByUser, atBottom) ->
+            if (scrollingByUser) {
+                followBottom = atBottom
+                if (!inProgress) {
+                    userScrolling = false
+                }
+            }
+        }
+    }
+
+    val lastMessage = messages.lastOrNull()
+    val contentTick = lastMessage?.let { message ->
+        message.content.length +
+            message.reasoning.length +
+            message.attachments.size +
+            message.toolCalls.sumOf { it.id.length + it.name.length + it.argumentsJson.length } +
+            message.status.ordinal
+    } ?: 0
+
+    LaunchedEffect(messages.size, contentTick, sessionId) {
+        if (messages.isNotEmpty() && followBottom) {
+            listState.scrollToItem(messages.lastIndex)
+            listState.scrollBy(100_000f)
+        }
+    }
+
+    if (messages.isEmpty()) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = "开始新的对话",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "输入消息或添加附件，支持 Markdown 显示",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    } else {
+        LazyColumn(
+            state = listState,
+            modifier = modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(messages, key = { messageKey(it) }) { message ->
+                MessageBubble(message = message)
+            }
+        }
+    }
+}
+
+private fun messageKey(message: Message): String {
+    return if (message.id != 0L) {
+        "msg-${message.id}"
+    } else {
+        "tmp-${message.createdAt}-${message.role.name}-${message.toolCallId ?: ""}"
+    }
+}
+
+@Composable
+private fun MessageBubble(message: Message) {
+    when (message.role) {
+        MessageRole.USER -> UserBubble(message)
+        MessageRole.ASSISTANT -> AssistantBubble(message)
+        MessageRole.TOOL -> ToolResultBubble(message)
+        MessageRole.SYSTEM -> SystemBubble(message)
+        MessageRole.SUMMARY -> SummaryBubble(message)
+    }
+}
+
+@Composable
+private fun UserBubble(message: Message) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 4.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.widthIn(max = 340.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (message.attachments.isNotEmpty()) {
+                    AttachmentGallery(
+                        attachments = message.attachments,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                if (message.content.isNotBlank()) {
+                    MarkdownText(
+                        content = message.content,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistantBubble(message: Message) {
+    val stateKey = if (message.id != 0L) message.id else message.createdAt
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Start,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.widthIn(max = 360.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (message.reasoning.isNotBlank()) {
+                    ExpandableReasoning(
+                        stateKey = stateKey,
+                        reasoning = message.reasoning,
+                        streaming = message.status == MessageStatus.STREAMING,
+                    )
+                }
+                if (message.attachments.isNotEmpty()) {
+                    AttachmentGallery(
+                        attachments = message.attachments,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (message.content.isNotBlank()) {
+                    MarkdownText(
+                        content = message.content,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (message.toolCalls.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        message.toolCalls.forEachIndexed { index, call ->
+                            val callKey = call.id.ifBlank { "idx-$index" }
+                            key(callKey) {
+                                ToolCallCard(
+                                    stateKey = stateKey,
+                                    callKey = callKey,
+                                    call = call,
+                                )
+                            }
+                        }
+                    }
+                }
+                when {
+                    message.status == MessageStatus.STREAMING -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (message.content.isBlank() && message.reasoning.isBlank() && message.toolCalls.isEmpty()) {
+                                    "正在生成…"
+                                } else {
+                                    "生成中…"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    message.status == MessageStatus.ERROR -> {
+                        Text(
+                            text = "生成出错",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+
+                    message.content.isBlank() && message.reasoning.isBlank() && message.toolCalls.isEmpty() -> {
+                        Text(
+                            text = "（无内容）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandableReasoning(
+    stateKey: Long,
+    reasoning: String,
+    streaming: Boolean,
+) {
+    var expanded by rememberSaveable(stateKey, "reasoning") { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "收起思考" else "展开思考",
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "思考过程",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                if (streaming) {
+                    Text(
+                        text = "思考中",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+            if (expanded) {
+                HorizontalDivider()
+                Text(
+                    text = reasoning,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(8.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolCallCard(
+    stateKey: Long,
+    callKey: String,
+    call: ToolCall,
+) {
+    var expanded by rememberSaveable(stateKey, callKey, "tool-call") { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Build,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "工具调用：${call.name}",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "收起工具调用" else "展开工具调用",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            if (expanded) {
+                HorizontalDivider()
+                Column(
+                    modifier = Modifier.padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "参数",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                    ) {
+                        Text(
+                            text = call.argumentsJson.ifBlank { "（无参数）" },
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(8.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolResultBubble(message: Message) {
+    val stateKey = if (message.id != 0L) message.id else message.createdAt
+    var expanded by rememberSaveable(stateKey, "tool-result") { mutableStateOf(false) }
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Build,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = if (message.status == MessageStatus.ERROR) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "工具结果${message.toolName?.let { "：$it" } ?: ""}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (message.status == MessageStatus.ERROR) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "收起工具结果" else "展开工具结果",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (expanded) {
+                    HorizontalDivider()
+                    Text(
+                        text = message.content.ifBlank { "（空结果）" },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(10.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemBubble(message: Message) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "系统",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                if (message.content.isNotBlank()) {
+                    MarkdownText(
+                        content = message.content,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryBubble(message: Message) {
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "上下文摘要",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                MarkdownText(
+                    content = message.content,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentGallery(
+    attachments: List<Attachment>,
+    contentColor: androidx.compose.ui.graphics.Color,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        attachments.forEach { attachment ->
+            when (attachment.kind) {
+                AttachmentKind.IMAGE -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        SubcomposeAsyncImage(
+                            model = attachmentModel(attachment),
+                            contentDescription = attachment.displayName,
+                            modifier = Modifier
+                                .widthIn(max = 240.dp)
+                                .heightIn(max = 240.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                            loading = {
+                                Box(
+                                    modifier = Modifier.size(120.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(24.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                }
+                            },
+                            error = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(120.dp)
+                                        .padding(8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "图片加载失败",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            },
+                        )
+                        Text(
+                            text = attachment.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = contentColor.copy(alpha = 0.8f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                else -> {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.35f),
+                        contentColor = contentColor,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AttachFile,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Column {
+                                Text(
+                                    text = attachment.displayName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = attachmentKindLabel(attachment.kind),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = contentColor.copy(alpha = 0.75f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerAttachmentChip(
+    attachment: Attachment,
+    onRemove: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 4.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (attachment.kind == AttachmentKind.IMAGE) {
+                SubcomposeAsyncImage(
+                    model = attachmentModel(attachment),
+                    contentDescription = attachment.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(6.dp)),
+                    loading = {
+                        Box(
+                            modifier = Modifier.size(36.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                    },
+                    error = {
+                        Box(
+                            modifier = Modifier.size(36.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AttachFile,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    },
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.AttachFile,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Column(modifier = Modifier.widthIn(max = 140.dp)) {
+                Text(
+                    text = attachment.displayName,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = attachmentKindLabel(attachment.kind),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                )
+            }
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "移除附件",
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun attachmentModel(attachment: Attachment): Any {
+    return remember(attachment.path) {
+        if (attachment.path.startsWith("content://") || attachment.path.startsWith("file://")) {
+            Uri.parse(attachment.path)
+        } else {
+            File(attachment.path)
+        }
+    }
+}
+
+private fun attachmentKindLabel(kind: AttachmentKind): String = when (kind) {
+    AttachmentKind.IMAGE -> "图片"
+    AttachmentKind.TEXT_PATH -> "文本 · 路径"
+    AttachmentKind.TEXT_CONTENT -> "文本 · 内容"
+    AttachmentKind.OTHER_PATH -> "其他文件"
+}
+
+private fun resolvePickedFiles(context: Context, uris: List<Uri>): List<PickedFile> {
+    return uris.map { uri ->
+        val displayName = queryDisplayName(context, uri)
+            ?: uri.lastPathSegment?.substringAfterLast('/')
+            ?: "file"
+        val mimeType = context.contentResolver.getType(uri)
+            ?: guessMimeType(displayName)
+        PickedFile(uri, displayName, mimeType)
+    }
+}
+
+private fun queryDisplayName(context: Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) cursor.getString(index) else null
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
+}
+
+private fun guessMimeType(displayName: String): String {
+    val extension = displayName.substringAfterLast('.', "").lowercase()
+    if (extension.isEmpty()) return "application/octet-stream"
+    val mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+    if (mapped != null) return mapped
+    val textExtensions = setOf(
+        "txt", "md", "markdown", "json", "jsonl", "xml", "yaml", "yml", "csv", "tsv",
+        "log", "ini", "conf", "toml", "properties", "gradle", "kts", "kt", "java",
+        "py", "js", "jsx", "ts", "tsx", "html", "htm", "css", "scss", "sh", "bat",
+        "sql", "c", "h", "cpp", "hpp", "go", "rs", "rb", "php", "swift", "dart", "vue",
+    )
+    return if (extension in textExtensions) "text/plain" else "application/octet-stream"
+}

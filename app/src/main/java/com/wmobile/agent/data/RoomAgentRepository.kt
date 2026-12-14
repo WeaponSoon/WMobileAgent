@@ -1,0 +1,266 @@
+package com.wmobile.agent.data
+
+import android.content.Context
+import com.wmobile.agent.domain.AgentRepository
+import com.wmobile.agent.domain.ApiProtocol
+import com.wmobile.agent.domain.Attachment
+import com.wmobile.agent.domain.Message
+import com.wmobile.agent.domain.MessageRole
+import com.wmobile.agent.domain.MessageStatus
+import com.wmobile.agent.domain.ModelConfig
+import com.wmobile.agent.domain.ProviderConfig
+import com.wmobile.agent.domain.ProviderTemplates
+import com.wmobile.agent.domain.Session
+import com.wmobile.agent.domain.ToolCall
+import com.wmobile.agent.domain.Workspace
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+
+class RoomAgentRepository(
+    context: Context,
+    private val database: AgentDatabase = AgentDatabase.getInstance(context),
+) : AgentRepository {
+    private val cipher = ApiKeyCipher()
+    private val workspaceDao = database.workspaceDao()
+    private val sessionDao = database.sessionDao()
+    private val messageDao = database.messageDao()
+    private val providerDao = database.providerDao()
+    private val modelDao = database.modelDao()
+
+    override fun observeWorkspaces(): Flow<List<Workspace>> =
+        workspaceDao.observeAll().map { rows -> rows.map { it.toDomain() } }
+
+    override fun observeSessions(): Flow<List<Session>> =
+        sessionDao.observeAll().map { rows -> rows.map { it.toDomain() } }
+
+    override fun observeMessages(sessionId: String): Flow<List<Message>> =
+        messageDao.observeBySession(sessionId).map { rows -> rows.map { it.toDomain() } }
+
+    override fun observeProviders(): Flow<List<ProviderConfig>> =
+        providerDao.observeAll().map { rows -> rows.map { it.toDomain(decryptApiKey(it)) } }
+
+    override fun observeModels(): Flow<List<ModelConfig>> =
+        modelDao.observeAll().map { rows -> rows.map { it.toDomain() } }
+
+    override suspend fun ensureDefaults() {
+        ProviderTemplates.defaults.forEach { provider ->
+            providerDao.insertIgnore(provider.toEntity(cipher.encrypt(provider.apiKey)))
+        }
+    }
+
+    override suspend fun getWorkspace(id: String): Workspace? = workspaceDao.get(id)?.toDomain()
+
+    override suspend fun getSession(id: String): Session? = sessionDao.get(id)?.toDomain()
+
+    override suspend fun getProvider(id: String): ProviderConfig? = providerDao.get(id)?.let { row ->
+        row.toDomain(decryptApiKey(row))
+    }
+
+    override suspend fun getModel(id: String): ModelConfig? = modelDao.get(id)?.toDomain()
+
+    override suspend fun getMessages(sessionId: String): List<Message> =
+        messageDao.getBySession(sessionId).map { it.toDomain() }
+
+    override suspend fun saveWorkspace(workspace: Workspace) {
+        workspaceDao.upsert(workspace.toEntity())
+    }
+
+    override suspend fun deleteWorkspace(id: String) {
+        workspaceDao.delete(id)
+    }
+
+    override suspend fun saveSession(session: Session) {
+        sessionDao.upsert(session.toEntity())
+    }
+
+    override suspend fun deleteSession(id: String) {
+        sessionDao.delete(id)
+    }
+
+    override suspend fun saveProvider(provider: ProviderConfig) {
+        providerDao.upsert(provider.toEntity(cipher.encrypt(provider.apiKey)))
+    }
+
+    override suspend fun deleteProvider(id: String) {
+        providerDao.delete(id)
+    }
+
+    override suspend fun saveModel(model: ModelConfig) {
+        modelDao.upsert(model.toEntity())
+    }
+
+    override suspend fun deleteModel(id: String) {
+        modelDao.delete(id)
+    }
+
+    override suspend fun appendMessage(message: Message): Long {
+        return messageDao.insert(message.toEntity())
+    }
+
+    override suspend fun updateMessage(message: Message) {
+        messageDao.update(message.toEntity())
+    }
+
+    private fun decryptApiKey(row: ProviderEntity): String {
+        return try {
+            cipher.decrypt(row.encryptedApiKey)
+        } catch (e: ApiKeyDecryptionException) {
+            throw ApiKeyDecryptionException(
+                "供应商“${row.name}”（${row.id}）的 ${e.message}",
+                e.cause ?: e,
+            )
+        }
+    }
+
+    private fun Workspace.toEntity() = WorkspaceEntity(
+        id = id,
+        name = name,
+        rootPath = rootPath,
+        isPublic = isPublic,
+        createdAt = createdAt,
+    )
+
+    private fun WorkspaceEntity.toDomain() = Workspace(
+        id = id,
+        name = name,
+        rootPath = rootPath,
+        isPublic = isPublic,
+        createdAt = createdAt,
+    )
+
+    private fun Session.toEntity() = SessionEntity(
+        id = id,
+        title = title,
+        workspaceId = workspaceId,
+        modelId = modelId,
+        compressionThreshold = compressionThreshold,
+        contextStartMessageId = contextStartMessageId,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    )
+
+    private fun SessionEntity.toDomain() = Session(
+        id = id,
+        title = title,
+        workspaceId = workspaceId,
+        modelId = modelId,
+        compressionThreshold = compressionThreshold,
+        contextStartMessageId = contextStartMessageId,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    )
+
+    private fun ProviderConfig.toEntity(encryptedApiKey: String) = ProviderEntity(
+        id = id,
+        name = name,
+        protocol = protocol.name,
+        baseUrl = baseUrl,
+        modelsUrl = modelsUrl,
+        encryptedApiKey = encryptedApiKey,
+        headersJson = json.encodeToString(headerSerializer, headers),
+        userAgent = userAgent,
+    )
+
+    private fun ProviderEntity.toDomain(apiKey: String) = ProviderConfig(
+        id = id,
+        name = name,
+        protocol = decodeProtocol(protocol),
+        baseUrl = baseUrl,
+        modelsUrl = modelsUrl,
+        apiKey = apiKey,
+        headers = decodeHeaders(headersJson),
+        userAgent = userAgent,
+    )
+
+    private fun ModelConfig.toEntity() = ModelEntity(
+        id = id,
+        providerId = providerId,
+        remoteId = remoteId,
+        displayName = displayName,
+        reasoningLevelsJson = json.encodeToString(stringListSerializer, reasoningLevels),
+        maxOutputTokens = maxOutputTokens,
+        contextWindow = contextWindow,
+        supportsImages = supportsImages,
+        supportsAudio = supportsAudio,
+        supportsVideo = supportsVideo,
+    )
+
+    private fun ModelEntity.toDomain() = ModelConfig(
+        id = id,
+        providerId = providerId,
+        remoteId = remoteId,
+        displayName = displayName,
+        reasoningLevels = decodeStringList(reasoningLevelsJson),
+        maxOutputTokens = maxOutputTokens,
+        contextWindow = contextWindow,
+        supportsImages = supportsImages,
+        supportsAudio = supportsAudio,
+        supportsVideo = supportsVideo,
+    )
+
+    private fun Message.toEntity() = MessageEntity(
+        id = id,
+        sessionId = sessionId,
+        role = role.name,
+        content = content,
+        reasoning = reasoning,
+        attachmentsJson = json.encodeToString(attachmentListSerializer, attachments),
+        toolCallsJson = json.encodeToString(toolCallListSerializer, toolCalls),
+        toolCallId = toolCallId,
+        toolName = toolName,
+        toolArguments = toolArguments,
+        status = status.name,
+        createdAt = createdAt,
+    )
+
+    private fun MessageEntity.toDomain() = Message(
+        id = id,
+        sessionId = sessionId,
+        role = decodeRole(role),
+        content = content,
+        reasoning = reasoning,
+        attachments = decodeAttachments(attachmentsJson),
+        toolCalls = decodeToolCalls(toolCallsJson),
+        toolCallId = toolCallId,
+        toolName = toolName,
+        toolArguments = toolArguments,
+        status = decodeStatus(status),
+        createdAt = createdAt,
+    )
+
+    private fun decodeProtocol(value: String): ApiProtocol =
+        runCatching { ApiProtocol.valueOf(value) }.getOrDefault(ApiProtocol.OPENAI)
+
+    private fun decodeRole(value: String): MessageRole =
+        runCatching { MessageRole.valueOf(value) }.getOrDefault(MessageRole.USER)
+
+    private fun decodeStatus(value: String): MessageStatus =
+        runCatching { MessageStatus.valueOf(value) }.getOrDefault(MessageStatus.COMPLETE)
+
+    private fun decodeHeaders(value: String): Map<String, String> =
+        runCatching { json.decodeFromString(headerSerializer, value) }.getOrDefault(emptyMap())
+
+    private fun decodeStringList(value: String): List<String> =
+        runCatching { json.decodeFromString(stringListSerializer, value) }.getOrDefault(emptyList())
+
+    private fun decodeAttachments(value: String): List<Attachment> =
+        runCatching { json.decodeFromString(attachmentListSerializer, value) }.getOrDefault(emptyList())
+
+    private fun decodeToolCalls(value: String): List<ToolCall> =
+        runCatching { json.decodeFromString(toolCallListSerializer, value) }.getOrDefault(emptyList())
+
+    private companion object {
+        val json = Json {
+            encodeDefaults = true
+            ignoreUnknownKeys = true
+        }
+        val headerSerializer = MapSerializer(String.serializer(), String.serializer())
+        val stringListSerializer = ListSerializer(String.serializer())
+        val attachmentListSerializer = ListSerializer(Attachment.serializer())
+        val toolCallListSerializer = ListSerializer(ToolCall.serializer())
+    }
+}
