@@ -16,7 +16,7 @@ import java.io.File
         ProviderEntity::class,
         ModelEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AgentDatabase : RoomDatabase() {
@@ -43,6 +43,12 @@ abstract class AgentDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE workspaces ADD COLUMN treeUri TEXT")
+            }
+        }
+
         @Volatile
         private var instance: AgentDatabase? = null
 
@@ -61,7 +67,7 @@ abstract class AgentDatabase : RoomDatabase() {
                 }
             }
             return Room.databaseBuilder(appContext, AgentDatabase::class.java, dbFile.absolutePath)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
     }

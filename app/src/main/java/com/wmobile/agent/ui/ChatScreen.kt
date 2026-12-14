@@ -56,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -136,6 +137,9 @@ fun ChatScreen(
     var showEditDialog by rememberSaveable(sessionId) { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val markdownLinkHandler = remember(viewModel, context, workspace) {
+        { url: String -> viewModel.openMarkdownLink(context, url, workspace) }
+    }
     val scope = rememberCoroutineScope()
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -150,6 +154,7 @@ fun ChatScreen(
         }
     }
 
+    CompositionLocalProvider(LocalMarkdownLinkHandler provides markdownLinkHandler) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -321,6 +326,7 @@ fun ChatScreen(
                 Icon(Icons.Default.Send, contentDescription = "发送")
             }
         }
+    }
     }
 
     if (showEditDialog) {

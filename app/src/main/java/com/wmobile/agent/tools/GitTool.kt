@@ -40,8 +40,18 @@ class GitTool : AgentTool {
         val action = arguments.requireString("action").trim().lowercase(Locale.ROOT)
         val pathArg = arguments.optionalString("path")?.takeIf { it.isNotBlank() }
         val files = arguments.optionalStringList("files")
-        val fs = WorkspaceFs(context.workspace.rootPath)
-        val target = if (pathArg != null) fs.resolve(pathArg, allowRoot = true) else fs.root
+        val fs = WorkspaceFs(context.workspace.rootPath, context.workspace.treeUri)
+        val target = if (pathArg != null) {
+            fs.resolve(pathArg, allowRoot = true)
+        } else {
+            fs.root ?: throw IllegalArgumentException(
+                if (!context.workspace.treeUri.isNullOrBlank()) {
+                    "工作目录为空/目录不存在，当前工作区仅提供 SAF 目录 URI（${context.workspace.treeUri}），Git 工具不支持通过 SAF 访问；请使用绝对路径或更换为本地目录工作区"
+                } else {
+                    "工作目录不存在，无法定位 Git 仓库；请通过 path 传入绝对路径或修复工作区目录"
+                }
+            )
+        }
 
         when (action) {
             "init" -> doInit(fs, target)
@@ -117,16 +127,17 @@ class GitTool : AgentTool {
 
     private fun findRepositoryRoot(fs: WorkspaceFs, target: File): File? {
         var current = target.canonicalFile
+        val rootDir = fs.root
         while (true) {
             if (File(current, ".git").exists()) return current
-            if (current.path == fs.root.path) return null
+            if (rootDir != null && current.path == rootDir.path) return null
             val parent = current.parentFile ?: return null
             val parentCanonical = try {
                 parent.canonicalFile
             } catch (e: IOException) {
                 return null
             }
-            if (!fs.isInside(parentCanonical)) return null
+            if (rootDir != null && !fs.isInside(parentCanonical)) return null
             current = parentCanonical
         }
     }

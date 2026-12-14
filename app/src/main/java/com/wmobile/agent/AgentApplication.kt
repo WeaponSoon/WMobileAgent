@@ -3,6 +3,7 @@ package com.wmobile.agent
 import android.app.Application
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import com.wmobile.agent.data.FileBrowserRepository
 import com.wmobile.agent.data.RoomAgentRepository
 import com.wmobile.agent.data.StorageManager
 import com.wmobile.agent.network.DefaultModelGateway
@@ -26,6 +27,7 @@ class AgentApplication : Application() {
         val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val storageManager = StorageManager(this)
         val repository = RoomAgentRepository(this)
+        val fileBrowser = FileBrowserRepository(this, storageManager)
         val gateway = DefaultModelGateway()
         val toolExecutor = DefaultToolExecutor(this)
         val sessionManager = DefaultSessionManager(
@@ -35,7 +37,7 @@ class AgentApplication : Application() {
             applicationScope,
             globalDirectory = storageManager.globalDir,
         )
-        container = AppContainer(storageManager, repository, gateway, sessionManager, applicationScope)
+        container = AppContainer(storageManager, fileBrowser, repository, gateway, sessionManager, applicationScope)
         applicationScope.launch { repository.ensureDefaults() }
     }
 

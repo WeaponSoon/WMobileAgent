@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,12 +114,15 @@ fun <T> DropdownSelector(
 
 private val LocalMarkdownTextStyle = staticCompositionLocalOf { TextStyle.Default }
 
+val LocalMarkdownLinkHandler = compositionLocalOf<((String) -> Unit)?> { null }
+
 @Composable
 fun MarkdownText(
     content: String,
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.onSurface,
 ) {
+    val linkHandler = LocalMarkdownLinkHandler.current
     val baseStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.Unspecified)
     val codeBackground = MaterialTheme.colorScheme.surfaceVariant
     val codeTextColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -155,7 +159,10 @@ fun MarkdownText(
                     ),
                 ),
             ) {
-                Markdown(content = content)
+                Markdown(
+                    content = content,
+                    onLinkClicked = linkHandler?.let { handler -> { url -> handler(url) } },
+                )
             }
         }
     }

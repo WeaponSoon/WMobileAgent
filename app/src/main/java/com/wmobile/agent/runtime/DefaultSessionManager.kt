@@ -186,10 +186,11 @@ class DefaultSessionManager(
                 return
             }
             val tools = toolExecutor.definitions()
-            val toolContext = ToolContext(workspace, sessionId)
-            val systemPrompt = buildSystemPrompt(workspace, tools)
+            val effectiveWorkspace = resolveWorkspaceForSession(workspace)
+            val toolContext = ToolContext(effectiveWorkspace, sessionId)
+            val systemPrompt = buildSystemPrompt(workspace, effectiveWorkspace, tools)
 
-            var activeSession: Session = syncInstructionReminders(session, workspace)
+            var activeSession: Session = syncInstructionReminders(session, effectiveWorkspace)
             repository.appendMessage(
                 Message(
                     sessionId = sessionId,
@@ -206,7 +207,7 @@ class DefaultSessionManager(
                 step++
                 currentCoroutineContext().ensureActive()
                 activeSession = repository.getSession(sessionId) ?: activeSession
-                activeSession = syncInstructionReminders(activeSession, workspace)
+                activeSession = syncInstructionReminders(activeSession, effectiveWorkspace)
                 val activeMessages = loadActiveMessages(sessionId, activeSession)
                 val apiMessages = buildList {
                     add(ApiMessage(role = MessageRole.SYSTEM, content = systemPrompt))
@@ -417,17 +418,42 @@ class DefaultSessionManager(
             }
             val forced = syncInstructionReminders(
                 updated.copy(instructionHashesJson = "{}"),
-                workspace,
+                resolveWorkspaceForSession(workspace),
             )
             if (forced.instructionHashesJson == "{}") updated else forced
         }
     }
 
-    private fun buildSystemPrompt(workspace: Workspace, tools: List<ToolDefinition>): String {
+    private fun resolveWorkspaceForSession(workspace: Workspace): Workspace {
+        val usable = workspace.rootPath.isNotBlank() &&
+            runCatching { File(workspace.rootPath).isDirectory }.getOrDefault(false)
+        return if (usable) workspace else workspace.copy(rootPath = "")
+    }
+
+    private fun buildSystemPrompt(
+        workspace: Workspace,
+        effectiveWorkspace: Workspace,
+        tools: List<ToolDefinition>,
+    ): String {
         val builder = StringBuilder()
         builder.append("你是运行在移动设备上的编程助手 WMobileAgent。\n")
         builder.append("当前工作区：${workspace.name}\n")
-        builder.append("工作区根目录：${workspace.rootPath}\n")
+        val rootPath = if (effectiveWorkspace.rootPath.isNotBlank()) {
+            effectiveWorkspace.rootPath
+        } else if (workspace.rootPath.isNotBlank()) {
+            "${workspace.rootPath}（不存在）"
+        } else {
+            "（空）"
+        }
+        builder.append("工作区根目录：$rootPath\n")
+        if (effectiveWorkspace.rootPath.isBlank()) {
+            builder.append("注意：当前工作目录为空/目录不存在，无法通过工作区相对路径访问文件，请不要假设该目录可读写。\n")
+            if (!workspace.treeUri.isNullOrBlank()) {
+                builder.append("当前工作区仅提供了 SAF 目录 URI（${workspace.treeUri}），现有文件工具不支持通过 SAF 访问相对路径，调用时会返回明确错误；读写文件时请使用绝对路径，或更换为本地目录工作区。\n")
+            } else {
+                builder.append("仍可使用绝对路径读写文件，或请用户修复工作区目录设置。\n")
+            }
+        }
         builder.append("请在当前工作区内完成用户任务，修改文件前先查看现有内容，不要臆造工具执行结果。\n")
         if (tools.isNotEmpty()) {
             builder.append("\n可用工具：\n")
@@ -580,7 +606,12 @@ class DefaultSessionManager(
     private fun loadInstructionSnapshot(workspace: Workspace): InstructionSnapshot {
         val candidates = buildList {
             globalDirectory?.let { add(File(it, INSTRUCTION_FILE_NAME)) }
-            add(File(workspace.rootPath, INSTRUCTION_FILE_NAME))
+            if (workspace.rootPath.isNotBlank()) {
+                val rootDir = runCatching { File(workspace.rootPath).canonicalFile }.getOrNull()
+                if (rootDir != null && runCatching { rootDir.isDirectory }.getOrDefault(false)) {
+                    add(File(rootDir, INSTRUCTION_FILE_NAME))
+                }
+            }
         }
         val files = LinkedHashMap<String, InstructionFile>()
         val failedPaths = LinkedHashSet<String>()

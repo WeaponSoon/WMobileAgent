@@ -88,21 +88,22 @@ def run_script(script, workspace):
     ok = True
     error = None
 
-    ws = os.path.abspath(str(workspace)) if workspace else os.getcwd()
+    ws = str(workspace).strip() if workspace else ""
     with _LOCK:
         old_cwd = None
         path_added = False
         try:
-            if not os.path.isdir(ws):
-                os.makedirs(ws, exist_ok=True)
-            old_cwd = os.getcwd()
-            os.chdir(ws)
-            if ws not in sys.path:
-                sys.path.insert(0, ws)
-                path_added = True
+            if ws:
+                if not os.path.isdir(ws):
+                    raise FileNotFoundError("工作目录不存在：%s" % ws)
+                old_cwd = os.getcwd()
+                os.chdir(ws)
+                if ws not in sys.path:
+                    sys.path.insert(0, ws)
+                    path_added = True
             namespace = {
                 "__name__": "__main__",
-                "__file__": os.path.join(ws, "<python_exec>"),
+                "__file__": os.path.join(ws, "<python_exec>") if ws else "<python_exec>",
                 "__package__": None,
             }
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):

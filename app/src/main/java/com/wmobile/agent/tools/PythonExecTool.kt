@@ -7,13 +7,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import java.io.File
-import java.io.IOException
 
 class PythonExecTool : AgentTool {
     override val definition: ToolDefinition = ToolDefinition(
         name = "python_exec",
         description = "在应用内通过 Chaquopy 执行 Python 3 脚本（进程内运行，不启动外部进程）。" +
-            "脚本工作目录为当前工作区，返回 JSON（含 ok/stdout/stderr/error）。" +
+            "脚本默认在工作区目录内执行；工作区目录为空或不存在时不切换工作目录，脚本可使用绝对路径，返回 JSON（含 ok/stdout/stderr/error）。" +
             "已安装 python-docx、openpyxl、python-pptx，可直接 import docx/openpyxl/pptx 操作 Office 文件。",
         parameters = objectSchema(
             properties = mapOf(
@@ -25,10 +24,12 @@ class PythonExecTool : AgentTool {
 
     override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolResult = runIoTool {
         val script = arguments.requireString("script")
-        val workspace = File(context.workspace.rootPath).canonicalFile
-        if (!workspace.exists() && !workspace.mkdirs() && !workspace.exists()) {
-            throw IOException("无法创建工作区目录：${workspace.path}")
-        }
+        val workspacePath = context.workspace.rootPath
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { File(it).canonicalFile }.getOrNull() }
+            ?.takeIf { it.isDirectory }
+            ?.path
+            .orEmpty()
 
         val module = try {
             Python.getInstance().getModule("agent_bridge")
@@ -39,7 +40,7 @@ class PythonExecTool : AgentTool {
             )
         }
 
-        val raw = module.callAttr("run_script", script, workspace.path).toString()
+        val raw = module.callAttr("run_script", script, workspacePath).toString()
         val parsed = try {
             Json.parseToJsonElement(raw).jsonObject
         } catch (e: Exception) {

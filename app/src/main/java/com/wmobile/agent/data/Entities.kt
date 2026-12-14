@@ -11,6 +11,7 @@ data class WorkspaceEntity(
     @PrimaryKey val id: String,
     val name: String,
     val rootPath: String,
+    val treeUri: String? = null,
     val isPublic: Boolean,
     val createdAt: Long,
 )

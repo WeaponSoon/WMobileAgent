@@ -121,6 +121,7 @@ class RoomAgentRepository(
         id = id,
         name = name,
         rootPath = rootPath,
+        treeUri = treeUri,
         isPublic = isPublic,
         createdAt = createdAt,
     )
@@ -129,6 +130,7 @@ class RoomAgentRepository(
         id = id,
         name = name,
         rootPath = rootPath,
+        treeUri = treeUri,
         isPublic = isPublic,
         createdAt = createdAt,
     )

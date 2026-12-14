@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
 import com.wmobile.agent.domain.Attachment
@@ -47,21 +48,34 @@ class StorageManager(context: Context) {
             "workspaces",
         )
 
-    suspend fun createPrivateWorkspace(name: String): Workspace = withContext(Dispatchers.IO) {
-        val id = UUID.randomUUID().toString()
-        val displayName = name.trim().ifEmpty { "工作区" }
-        val safeName = sanitizeFileName(displayName).ifEmpty { "workspace" }
-        val dirName = "$safeName-${id.take(8)}"
-        val root = File(workspacesDir, dirName)
-        ensureDirectory(root)
-        Workspace(
-            id = id,
-            name = displayName,
-            rootPath = root.absolutePath,
-            isPublic = false,
-            createdAt = System.currentTimeMillis(),
-        )
+    suspend fun createPrivateWorkspace(name: String): Workspace {
+        val safeName = sanitizeFileName(name.trim()).ifEmpty { "workspace" }
+        return registerPrivateWorkspace(File(workspacesDir, safeName).absolutePath, name)
     }
+
+    suspend fun registerPrivateWorkspace(rootPath: String, displayName: String?): Workspace =
+        withContext(Dispatchers.IO) {
+            val externalRoot = appContext.getExternalFilesDir(null)?.canonicalFile
+                ?: throw IllegalStateException("无法访问应用外部私有存储目录")
+            val root = File(rootPath).canonicalFile
+            val inside = root.path == externalRoot.path || root.path.startsWith(externalRoot.path + File.separator)
+            if (!inside) throw IllegalArgumentException("私有工作区必须位于应用私有外部目录中")
+            if (root.path == externalRoot.path || root == globalDir.canonicalFile ||
+                root.path.startsWith(globalDir.canonicalPath + File.separator)
+            ) {
+                throw IllegalArgumentException("不能将私有根目录或 global 目录登记为工作区")
+            }
+            ensureDirectory(root)
+            Workspace(
+                id = UUID.randomUUID().toString(),
+                name = displayName?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: root.name.ifBlank { "工作区" },
+                rootPath = root.absolutePath,
+                treeUri = null,
+                isPublic = false,
+                createdAt = System.currentTimeMillis(),
+            )
+        }
 
     suspend fun createPublicWorkspace(name: String, requestedPath: String? = null): Workspace =
         withContext(Dispatchers.IO) {
@@ -86,10 +100,70 @@ class StorageManager(context: Context) {
                 id = UUID.randomUUID().toString(),
                 name = displayName,
                 rootPath = root.absolutePath,
+                treeUri = null,
                 isPublic = true,
                 createdAt = System.currentTimeMillis(),
             )
         }
+
+    fun registerPublicWorkspace(displayName: String?, treeUri: Uri): Workspace {
+        val treeUriString = treeUri.toString()
+        val documentId = resolveTreeDocumentId(treeUri)
+        val resolvedPath = resolvePrimaryStoragePath(documentId)
+        val derivedName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: deriveNameFromDocumentId(documentId)
+            ?: "工作区"
+        return Workspace(
+            id = UUID.randomUUID().toString(),
+            name = derivedName,
+            rootPath = resolvedPath,
+            treeUri = treeUriString,
+            isPublic = true,
+            createdAt = System.currentTimeMillis(),
+        )
+    }
+
+    private fun resolveTreeDocumentId(uri: Uri): String? {
+        return try {
+            DocumentsContract.getTreeDocumentId(uri)
+        } catch (_: Exception) {
+            uri.pathSegments
+                ?.takeIf { it.size >= 2 && it[it.size - 2] == "tree" }
+                ?.lastOrNull()
+                ?.let { Uri.decode(it) }
+        }
+    }
+
+    private fun resolvePrimaryStoragePath(documentId: String?): String {
+        if (documentId.isNullOrBlank()) return ""
+        val separator = documentId.indexOf(':')
+        val volume = if (separator >= 0) documentId.substring(0, separator) else documentId
+        val relative = if (separator >= 0) documentId.substring(separator + 1) else ""
+        return when (volume) {
+            "primary" -> {
+                @Suppress("DEPRECATION")
+                val base = Environment.getExternalStorageDirectory()
+                if (relative.isBlank()) base.absolutePath else File(base, relative).absolutePath
+            }
+            "raw" -> if (relative.isNotBlank()) relative else ""
+            else -> {
+                if (separator > 0 && volume.isNotBlank() && relative.isNotBlank()) {
+                    File(File("/storage", volume), relative).absolutePath
+                } else if (separator > 0 && volume.isNotBlank()) {
+                    File("/storage", volume).absolutePath
+                } else {
+                    ""
+                }
+            }
+        }
+    }
+
+    private fun deriveNameFromDocumentId(documentId: String?): String? {
+        if (documentId.isNullOrBlank()) return null
+        val path = documentId.substringAfter(':', documentId).trim('/', '\\')
+        if (path.isEmpty()) return null
+        return path.substringAfterLast('/').trim().ifEmpty { null }
+    }
 
     fun hasPublicStoragePermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

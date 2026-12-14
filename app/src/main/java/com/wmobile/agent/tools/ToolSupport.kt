@@ -131,17 +131,37 @@ internal suspend fun runIoTool(block: () -> ToolResult): ToolResult = withContex
     }
 }
 
-internal class WorkspaceFs(rootPath: String) {
-    val root: File = File(rootPath).canonicalFile.also { dir ->
-        if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
-            throw IOException("无法创建工作区目录：${dir.path}")
+internal class WorkspaceFs(rootPath: String, private val treeUri: String? = null) {
+    val root: File? = rootPath.takeIf { it.isNotBlank() }?.let { path ->
+        File(path).canonicalFile.also { dir ->
+            if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
+                throw IOException("无法创建工作区目录：${dir.path}")
+            }
         }
+    }
+
+    private fun relativeUnavailable(path: String): IllegalArgumentException {
+        val message = if (!treeUri.isNullOrBlank()) {
+            "工作目录为空/目录不存在，当前工作区仅提供 SAF 目录 URI（$treeUri），工具不支持通过 SAF 访问相对路径：$path；请使用绝对路径或更换为本地目录工作区"
+        } else {
+            "工作目录不存在，无法解析相对路径：$path；请使用绝对路径或修复工作区目录"
+        }
+        return IllegalArgumentException(message)
     }
 
     fun resolve(path: String, allowRoot: Boolean = false): File {
         if (path.isBlank()) throw IllegalArgumentException("路径不能为空")
         val raw = File(path)
-        val candidate = if (raw.isAbsolute) raw else File(root, path)
+        val rootDir = root
+        if (rootDir == null) {
+            if (!raw.isAbsolute) throw relativeUnavailable(path)
+            return try {
+                raw.canonicalFile
+            } catch (e: IOException) {
+                throw IllegalArgumentException("无法解析路径：$path")
+            }
+        }
+        val candidate = if (raw.isAbsolute) raw else File(rootDir, path)
         val canonical = try {
             candidate.canonicalFile
         } catch (e: IOException) {
@@ -150,29 +170,32 @@ internal class WorkspaceFs(rootPath: String) {
         if (!isInside(canonical)) {
             throw SecurityException("路径超出工作区范围：$path")
         }
-        if (!allowRoot && canonical.path == root.path) {
+        if (!allowRoot && canonical.path == rootDir.path) {
             throw IllegalArgumentException("路径不能指向工作区根目录：$path")
         }
         return canonical
     }
 
     fun isInside(file: File): Boolean {
+        val rootDir = root ?: return true
         val canonicalPath = try {
             file.canonicalPath
         } catch (e: IOException) {
             return false
         }
-        return canonicalPath == root.path || canonicalPath.startsWith(root.path + File.separator)
+        return canonicalPath == rootDir.path || canonicalPath.startsWith(rootDir.path + File.separator)
     }
 
     fun relative(file: File): String {
+        val rootDir = root
         val canonical = try {
             file.canonicalFile
         } catch (e: IOException) {
             file.absoluteFile
         }
-        if (canonical.path == root.path) return "."
-        val prefix = root.path + File.separator
+        if (rootDir == null) return canonical.path
+        if (canonical.path == rootDir.path) return "."
+        val prefix = rootDir.path + File.separator
         return if (canonical.path.startsWith(prefix)) {
             canonical.path.substring(prefix.length).replace(File.separatorChar, '/')
         } else {

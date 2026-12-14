@@ -38,7 +38,7 @@ class ReadTextTool : AgentTool {
     )
 
     override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolResult = runIoTool {
-        val fs = WorkspaceFs(context.workspace.rootPath)
+        val fs = WorkspaceFs(context.workspace.rootPath, context.workspace.treeUri)
         val path = arguments.requireString("path")
         val file = fs.resolve(path)
         if (!file.exists()) throw IllegalArgumentException("文件不存在：${fs.relative(file)}")
@@ -63,7 +63,7 @@ class WriteTextTool : AgentTool {
     )
 
     override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolResult = runIoTool {
-        val fs = WorkspaceFs(context.workspace.rootPath)
+        val fs = WorkspaceFs(context.workspace.rootPath, context.workspace.treeUri)
         val path = arguments.requireString("path")
         val content = arguments.optionalString("content") ?: throw IllegalArgumentException("缺少必需参数：content")
         val file = fs.resolve(path)
@@ -95,7 +95,7 @@ class AppendTextTool : AgentTool {
     )
 
     override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolResult = runIoTool {
-        val fs = WorkspaceFs(context.workspace.rootPath)
+        val fs = WorkspaceFs(context.workspace.rootPath, context.workspace.treeUri)
         val path = arguments.requireString("path")
         val content = arguments.optionalString("content") ?: throw IllegalArgumentException("缺少必需参数：content")
         val file = fs.resolve(path)
@@ -131,7 +131,7 @@ class ReplaceTextTool : AgentTool {
     )
 
     override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolResult = runIoTool {
-        val fs = WorkspaceFs(context.workspace.rootPath)
+        val fs = WorkspaceFs(context.workspace.rootPath, context.workspace.treeUri)
         val path = arguments.requireString("path")
         val old = arguments.optionalString("old") ?: throw IllegalArgumentException("缺少必需参数：old")
         if (old.isEmpty()) throw IllegalArgumentException("参数 old 不能为空")
@@ -177,7 +177,7 @@ class DeleteFileTool : AgentTool {
     )
 
     override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolResult = runIoTool {
-        val fs = WorkspaceFs(context.workspace.rootPath)
+        val fs = WorkspaceFs(context.workspace.rootPath, context.workspace.treeUri)
         val path = arguments.requireString("path")
         val file = fs.resolve(path)
         if (!file.exists()) throw IllegalArgumentException("文件不存在：${fs.relative(file)}")
@@ -202,7 +202,7 @@ class ListFilesTool : AgentTool {
     )
 
     override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolResult = runIoTool {
-        val fs = WorkspaceFs(context.workspace.rootPath)
+        val fs = WorkspaceFs(context.workspace.rootPath, context.workspace.treeUri)
         val path = arguments.optionalString("path")?.takeIf { it.isNotBlank() } ?: "."
         val recursive = arguments.optionalBoolean("recursive") ?: false
         val dir = fs.resolve(path, allowRoot = true)

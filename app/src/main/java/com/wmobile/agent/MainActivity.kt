@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
                             container.sessionManager,
                             container.storageManager,
                             container.gateway,
+                            container.fileBrowser,
                         ) as T
                     }
                 },

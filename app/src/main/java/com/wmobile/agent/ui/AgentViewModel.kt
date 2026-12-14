@@ -1,9 +1,13 @@
 package com.wmobile.agent.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.webkit.MimeTypeMap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.wmobile.agent.domain.Attachment
@@ -19,7 +23,11 @@ import com.wmobile.agent.domain.Workspace
 import com.wmobile.agent.domain.AgentRepository
 import com.wmobile.agent.network.ModelGateway
 import com.wmobile.agent.runtime.SessionManager
+import com.wmobile.agent.data.FileBrowserRepository
+import com.wmobile.agent.data.FileItem
 import com.wmobile.agent.data.StorageManager
+import java.io.File
+import java.io.FileNotFoundException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -27,6 +35,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -35,9 +44,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -78,11 +89,35 @@ private data class PendingPublicWorkspace(
     val requestedPath: String,
 )
 
+enum class FileBrowserMode { PRIVATE, WORKSPACE }
+
+data class FileCopySource(
+    val mode: FileBrowserMode,
+    val workspaceId: String?,
+    val item: FileItem,
+)
+
+data class FileBrowserSession(
+    val token: Long = 0L,
+    val mode: FileBrowserMode,
+    val workspace: Workspace? = null,
+    val selectingPrivateDirectory: Boolean = false,
+    val pendingWorkspaceName: String? = null,
+    val privateRootPath: String = "",
+    val currentPath: String = "",
+    val items: List<FileItem> = emptyList(),
+    val loading: Boolean = true,
+    val busy: Boolean = false,
+    val copySource: FileCopySource? = null,
+    val error: String? = null,
+)
+
 class AgentViewModel(
     private val repository: AgentRepository,
     private val sessionManager: SessionManager,
     private val storageManager: StorageManager,
     private val gateway: ModelGateway,
+    private val fileBrowser: FileBrowserRepository,
 ) : ViewModel() {
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
@@ -101,6 +136,23 @@ class AgentViewModel(
                 emit(emptyList())
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val workspaceCheckTick = MutableStateFlow(0)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val missingWorkspaceIds: StateFlow<Set<String>> =
+        combine(workspaces, workspaceCheckTick) { list, _ -> list }
+            .mapLatest { list ->
+                withContext(Dispatchers.IO) {
+                    list.filter { workspace ->
+                        workspace.treeUri.isNullOrBlank() &&
+                            workspace.rootPath.isNotBlank() &&
+                            !runCatching { File(workspace.rootPath).isDirectory }.getOrDefault(false)
+                    }.map { it.id }.toSet()
+                }
+            }
+            .catch { emit(emptySet()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     val sessions: StateFlow<List<Session>> =
         repository.observeSessions()
@@ -170,6 +222,12 @@ class AgentViewModel(
 
     private val _savingModels = MutableStateFlow(false)
     val savingModels: StateFlow<Boolean> = _savingModels.asStateFlow()
+
+    private val _fileBrowserSession = MutableStateFlow<FileBrowserSession?>(null)
+    val fileBrowserSession: StateFlow<FileBrowserSession?> = _fileBrowserSession.asStateFlow()
+
+    private var browserLoadJob: Job? = null
+    private var browserTokenCounter = 0L
 
     private val drafts = mutableMapOf<String, ComposerDraft>()
     private val textImportQueue = ArrayDeque<PendingTextImport>()
@@ -289,6 +347,7 @@ class AgentViewModel(
     }
 
     fun onAppResumed() {
+        workspaceCheckTick.update { it + 1 }
         val pending = pendingPublicWorkspace ?: return
         if (_publicPermissionRequest.value != null) return
         val hasPermission = runCatching { storageManager.hasPublicStoragePermission() }.getOrDefault(false)
@@ -336,6 +395,77 @@ class AgentViewModel(
                 _errorDialog.value = "创建公共工作区失败：${t.message ?: "未知错误"}"
             } finally {
                 creatingPublicWorkspace = false
+            }
+        }
+    }
+
+    fun createPublicWorkspaceFromTree(displayName: String?, treeUri: Uri) {
+        viewModelScope.launch {
+            try {
+                val workspace = withContext(Dispatchers.IO) {
+                    storageManager.registerPublicWorkspace(
+                        displayName?.trim()?.takeIf { it.isNotEmpty() },
+                        treeUri,
+                    )
+                }
+                repository.saveWorkspace(workspace)
+                workspaceCheckTick.update { it + 1 }
+                toast("已创建公共工作区：${workspace.name}")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _snackbarEvents.tryEmit("创建公共工作区失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun renameWorkspace(workspaceId: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) {
+            toast("请输入工作区名称")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val workspace = repository.getWorkspace(workspaceId)
+                    ?: throw IllegalStateException("工作区不存在")
+                repository.saveWorkspace(workspace.copy(name = trimmed))
+                toast("已重命名工作区：$trimmed")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _snackbarEvents.tryEmit("重命名工作区失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun deleteWorkspace(workspaceId: String) {
+        viewModelScope.launch {
+            try {
+                val workspaceSessions = repository.observeSessions().first()
+                    .filter { it.workspaceId == workspaceId }
+                workspaceSessions.forEach { session ->
+                    runCatching { sessionManager.stop(session.id) }
+                    if (_selectedSessionId.value == session.id) {
+                        selectSession(null)
+                    }
+                    drafts.remove(session.id)
+                }
+                val selectedId = _selectedSessionId.value
+                if (selectedId != null) {
+                    val selectedSession = repository.getSession(selectedId)
+                    if (selectedSession?.workspaceId == workspaceId) {
+                        selectSession(null)
+                        drafts.remove(selectedId)
+                    }
+                }
+                if (_fileBrowserSession.value?.workspace?.id == workspaceId) {
+                    closeFileBrowser()
+                }
+                repository.deleteWorkspace(workspaceId)
+                workspaceCheckTick.update { it + 1 }
+                toast("已删除工作区")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _snackbarEvents.tryEmit("删除工作区失败：${t.message ?: "未知错误"}")
             }
         }
     }
@@ -615,6 +745,637 @@ class AgentViewModel(
     }
 
     private enum class FileCategory { IMAGE, TEXT, OTHER }
+
+    // endregion
+
+    // region File browser
+
+    fun openPrivateFileBrowser(selectDirectory: Boolean, pendingWorkspaceName: String? = null) {
+        val token = ++browserTokenCounter
+        viewModelScope.launch {
+            try {
+                val rootPath = withContext(Dispatchers.IO) { fileBrowser.privateRootPath() }
+                if (token != browserTokenCounter) return@launch
+                val session = FileBrowserSession(
+                    token = token,
+                    mode = FileBrowserMode.PRIVATE,
+                    selectingPrivateDirectory = selectDirectory,
+                    pendingWorkspaceName = pendingWorkspaceName?.trim()?.takeIf { it.isNotEmpty() },
+                    privateRootPath = rootPath,
+                    currentPath = rootPath,
+                    loading = true,
+                )
+                _fileBrowserSession.value = session
+                startBrowserLoad(session)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                toast("无法打开私有外部存储：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun openWorkspaceFileBrowser(workspaceId: String) {
+        val token = ++browserTokenCounter
+        viewModelScope.launch {
+            val workspace = runCatching { repository.getWorkspace(workspaceId) }.getOrNull()
+            if (token != browserTokenCounter) return@launch
+            if (workspace == null) {
+                toast("工作区不存在")
+                return@launch
+            }
+            val session = FileBrowserSession(
+                token = token,
+                mode = FileBrowserMode.WORKSPACE,
+                workspace = workspace,
+                currentPath = "",
+                loading = true,
+            )
+            _fileBrowserSession.value = session
+            startBrowserLoad(session)
+        }
+    }
+
+    fun closeFileBrowser() {
+        browserTokenCounter += 1
+        browserLoadJob?.cancel()
+        browserLoadJob = null
+        _fileBrowserSession.value = null
+        workspaceCheckTick.update { it + 1 }
+    }
+
+    private fun startBrowserLoad(session: FileBrowserSession) {
+        browserLoadJob?.cancel()
+        browserLoadJob = viewModelScope.launch {
+            try {
+                val items = withContext(Dispatchers.IO) { loadFileBrowserItems(session) }
+                val current = _fileBrowserSession.value
+                if (current != null && current.token == session.token && current.currentPath == session.currentPath) {
+                    _fileBrowserSession.value = current.copy(items = items, loading = false, error = null)
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val current = _fileBrowserSession.value
+                if (current != null && current.token == session.token && current.currentPath == session.currentPath) {
+                    _fileBrowserSession.value = current.copy(
+                        loading = false,
+                        error = t.message ?: "读取目录失败",
+                    )
+                }
+                toast("读取目录失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun refreshFileBrowser() {
+        val current = _fileBrowserSession.value ?: return
+        if (current.busy) return
+        val updated = current.copy(loading = true, error = null)
+        _fileBrowserSession.value = updated
+        startBrowserLoad(updated)
+    }
+
+    fun navigateFileBrowser(path: String) {
+        val current = _fileBrowserSession.value ?: return
+        if (path == current.currentPath) return
+        if (current.mode == FileBrowserMode.PRIVATE &&
+            isGlobalPrivatePath(current.privateRootPath, path)
+        ) {
+            toast("禁止访问 global 目录")
+            return
+        }
+        val updated = current.copy(currentPath = path, loading = true, error = null)
+        _fileBrowserSession.value = updated
+        browserLoadJob?.cancel()
+        browserLoadJob = viewModelScope.launch {
+            try {
+                val items = withContext(Dispatchers.IO) { loadFileBrowserItems(updated) }
+                val now = _fileBrowserSession.value
+                if (now != null && now.token == updated.token && now.currentPath == updated.currentPath) {
+                    _fileBrowserSession.value = now.copy(items = items, loading = false, error = null)
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val now = _fileBrowserSession.value
+                if (now != null && now.token == updated.token && now.currentPath == updated.currentPath) {
+                    _fileBrowserSession.value = now.copy(
+                        currentPath = current.currentPath,
+                        items = current.items,
+                        loading = false,
+                        error = null,
+                    )
+                }
+                toast("打开目录失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun goUpFileBrowser() {
+        val current = _fileBrowserSession.value ?: return
+        val parent = fileBrowserParentPath(current) ?: return
+        navigateFileBrowser(parent)
+    }
+
+    fun canFileBrowserGoUp(session: FileBrowserSession): Boolean = fileBrowserParentPath(session) != null
+
+    fun canUseCurrentPrivateDirectory(session: FileBrowserSession): Boolean {
+        if (session.mode != FileBrowserMode.PRIVATE) return false
+        if (session.currentPath.isBlank()) return false
+        val root = canonicalOrSelf(session.privateRootPath)
+        val path = canonicalOrSelf(session.currentPath)
+        if (path == root) return false
+        if (!path.startsWith(root + File.separator)) return false
+        return !isGlobalPrivatePath(session.privateRootPath, path)
+    }
+
+    fun createFileInBrowser(name: String, content: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            toast("请输入文件名")
+            return
+        }
+        withFileBrowserOperation("创建文件失败", "已创建文件：$trimmed") { session ->
+            when (session.mode) {
+                FileBrowserMode.PRIVATE -> fileBrowser.createPrivateFile(
+                    parent = session.currentPath.ifBlank { session.privateRootPath },
+                    name = trimmed,
+                    content = content,
+                )
+
+                FileBrowserMode.WORKSPACE -> {
+                    val workspace = session.workspace ?: throw IllegalStateException("工作区不存在")
+                    fileBrowser.createWorkspaceFile(
+                        workspace = workspace,
+                        parent = session.currentPath,
+                        name = trimmed,
+                        content = content,
+                    )
+                }
+            }
+        }
+    }
+
+    fun createDirectoryInBrowser(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            toast("请输入目录名称")
+            return
+        }
+        withFileBrowserOperation("创建目录失败", "已创建目录：$trimmed") { session ->
+            when (session.mode) {
+                FileBrowserMode.PRIVATE -> fileBrowser.createPrivateDirectory(
+                    parent = session.currentPath.ifBlank { session.privateRootPath },
+                    name = trimmed,
+                )
+
+                FileBrowserMode.WORKSPACE -> {
+                    val workspace = session.workspace ?: throw IllegalStateException("工作区不存在")
+                    fileBrowser.createWorkspaceDirectory(
+                        workspace = workspace,
+                        parent = session.currentPath,
+                        name = trimmed,
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteFileBrowserItem(item: FileItem) {
+        val current = _fileBrowserSession.value ?: return
+        if (current.copySource?.item?.path == item.path) {
+            _fileBrowserSession.value = current.copy(copySource = null)
+        }
+        withFileBrowserOperation("删除失败", "已删除：${item.name}") { session ->
+            when (session.mode) {
+                FileBrowserMode.PRIVATE -> fileBrowser.deletePrivate(item)
+                FileBrowserMode.WORKSPACE -> {
+                    val workspace = session.workspace ?: throw IllegalStateException("工作区不存在")
+                    fileBrowser.deleteWorkspaceFile(workspace, item)
+                }
+            }
+        }
+    }
+
+    fun copyFileBrowserItem(item: FileItem) {
+        val current = _fileBrowserSession.value ?: return
+        _fileBrowserSession.value = current.copy(
+            copySource = FileCopySource(
+                mode = current.mode,
+                workspaceId = current.workspace?.id,
+                item = item,
+            ),
+        )
+        toast("已选择复制：${item.name}，请进入目标目录后粘贴")
+    }
+
+    fun cancelFileBrowserCopy() {
+        val current = _fileBrowserSession.value ?: return
+        _fileBrowserSession.value = current.copy(copySource = null)
+    }
+
+    fun pasteIntoCurrentDirectory() {
+        val current = _fileBrowserSession.value ?: return
+        val source = current.copySource ?: return
+        if (source.mode != current.mode || source.workspaceId != current.workspace?.id) {
+            toast("只能在同一个私有存储或工作区内粘贴")
+            return
+        }
+        withFileBrowserOperation("粘贴失败", "已粘贴到当前目录") { session ->
+            when (session.mode) {
+                FileBrowserMode.PRIVATE -> fileBrowser.copyPrivate(
+                    source = source.item,
+                    destinationDir = session.currentPath.ifBlank { session.privateRootPath },
+                )
+
+                FileBrowserMode.WORKSPACE -> {
+                    val workspace = session.workspace ?: throw IllegalStateException("工作区不存在")
+                    fileBrowser.copyWorkspaceFile(
+                        workspace = workspace,
+                        source = source.item,
+                        destinationDir = session.currentPath,
+                    )
+                }
+            }
+        }
+    }
+
+    fun useCurrentPrivateDirectory() {
+        val current = _fileBrowserSession.value ?: return
+        if (current.mode != FileBrowserMode.PRIVATE) return
+        if (!canUseCurrentPrivateDirectory(current)) {
+            toast("请先进入要使用的目录（不能选择私有根目录或 global）")
+            return
+        }
+        if (current.busy) return
+        val token = current.token
+        _fileBrowserSession.value = current.copy(busy = true)
+        viewModelScope.launch {
+            try {
+                val path = canonicalOrSelf(current.currentPath)
+                val workspace = storageManager.registerPrivateWorkspace(path, current.pendingWorkspaceName)
+                repository.saveWorkspace(workspace)
+                if (_fileBrowserSession.value?.token == token) {
+                    closeFileBrowser()
+                }
+                workspaceCheckTick.update { it + 1 }
+                toast("已创建工作区：${workspace.name}")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val now = _fileBrowserSession.value
+                if (now != null && now.token == token) {
+                    _fileBrowserSession.value = now.copy(busy = false)
+                }
+                toast("创建工作区失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun openFileBrowserItem(context: Context, item: FileItem) {
+        if (item.isDirectory) return
+        val current = _fileBrowserSession.value ?: return
+        viewModelScope.launch {
+            try {
+                val (uri, mime) = resolveBrowserItemUri(current, item)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    clipData = ClipData.newRawUri(item.name, uri)
+                }
+                startExternalIntent(context, intent, "未找到可打开该文件的其他应用")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                toast("打开文件失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun shareFileBrowserItem(context: Context, item: FileItem) {
+        if (item.isDirectory) return
+        val current = _fileBrowserSession.value ?: return
+        viewModelScope.launch {
+            try {
+                val (uri, mime) = resolveBrowserItemUri(current, item)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    clipData = ClipData.newRawUri(item.name, uri)
+                }
+                val chooser = Intent.createChooser(sendIntent, "分享 ${item.name}")
+                startExternalIntent(context, chooser, "未找到可分享该文件的应用")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                toast("分享文件失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    private suspend fun resolveBrowserItemUri(
+        session: FileBrowserSession,
+        item: FileItem,
+    ): Pair<Uri, String> = withContext(Dispatchers.IO) {
+        val uri = when (session.mode) {
+            FileBrowserMode.PRIVATE -> fileBrowser.uriForPrivateFile(item)
+            FileBrowserMode.WORKSPACE -> {
+                val workspace = session.workspace ?: throw IllegalStateException("工作区不存在")
+                fileBrowser.uriForWorkspaceFile(workspace, item)
+            }
+        }
+        val mime = item.mimeType?.takeIf { it.isNotBlank() }
+            ?: mimeTypeForName(item.name)
+            ?: "application/octet-stream"
+        uri to mime
+    }
+
+    private fun withFileBrowserOperation(
+        failurePrefix: String,
+        successMessage: String? = null,
+        operation: suspend (FileBrowserSession) -> Unit,
+    ) {
+        val current = _fileBrowserSession.value ?: return
+        if (current.busy) return
+        val token = current.token
+        _fileBrowserSession.value = current.copy(busy = true)
+        viewModelScope.launch {
+            try {
+                val session = _fileBrowserSession.value?.takeIf { it.token == token } ?: return@launch
+                val items = withContext(Dispatchers.IO) {
+                    operation(session)
+                    loadFileBrowserItems(session)
+                }
+                val now = _fileBrowserSession.value?.takeIf {
+                    it.token == token && it.currentPath == session.currentPath
+                }
+                if (now != null) {
+                    _fileBrowserSession.value = now.copy(
+                        items = items,
+                        loading = false,
+                        busy = false,
+                        error = null,
+                    )
+                }
+                if (successMessage != null) toast(successMessage)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val now = _fileBrowserSession.value
+                if (now != null && now.token == token) {
+                    _fileBrowserSession.value = now.copy(busy = false)
+                }
+                toast("$failurePrefix：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    private suspend fun loadFileBrowserItems(session: FileBrowserSession): List<FileItem> {
+        return when (session.mode) {
+            FileBrowserMode.PRIVATE -> {
+                val target = session.currentPath.ifBlank { session.privateRootPath }
+                if (isGlobalPrivatePath(session.privateRootPath, target)) {
+                    throw SecurityException("禁止访问 global 目录")
+                }
+                val globalPath = runCatching {
+                    File(File(session.privateRootPath), "global").canonicalPath
+                }.getOrNull()
+                fileBrowser.listPrivate(target).filterNot { item ->
+                    if (!item.isDirectory || globalPath == null) return@filterNot false
+                    val canonical = runCatching { File(item.path).canonicalPath }.getOrNull()
+                    canonical == globalPath || (item.name == "global" && canonical != null &&
+                        canonical.startsWith(globalPath + File.separator))
+                }
+            }
+
+            FileBrowserMode.WORKSPACE -> {
+                val workspace = session.workspace ?: throw IllegalStateException("工作区不存在")
+                fileBrowser.listWorkspace(workspace, session.currentPath)
+            }
+        }
+    }
+
+    private fun fileBrowserParentPath(session: FileBrowserSession): String? {
+        return when (session.mode) {
+            FileBrowserMode.PRIVATE -> {
+                val root = canonicalOrSelf(session.privateRootPath)
+                val current = canonicalOrSelf(session.currentPath)
+                if (current == root) {
+                    null
+                } else {
+                    val parent = File(current).parentFile?.let { canonicalOrSelf(it.absolutePath) }
+                    when {
+                        parent == null -> null
+                        parent == root || !parent.startsWith(root + File.separator) -> root
+                        else -> parent
+                    }
+                }
+            }
+
+            FileBrowserMode.WORKSPACE -> {
+                val workspace = session.workspace ?: return null
+                val current = session.currentPath
+                if (!workspace.treeUri.isNullOrBlank()) {
+                    if (current.isBlank()) null else current.substringBeforeLast('/', "")
+                } else {
+                    if (current.isBlank()) return null
+                    val root = canonicalOrSelf(workspace.rootPath)
+                    val currentPath = if (File(current).isAbsolute) {
+                        canonicalOrSelf(current)
+                    } else {
+                        canonicalOrSelf(File(root, current).absolutePath)
+                    }
+                    if (currentPath == root) return null
+                    val parent = File(currentPath).parentFile?.let { canonicalOrSelf(it.absolutePath) }
+                    when {
+                        parent == null -> ""
+                        parent == root || !parent.startsWith(root + File.separator) -> ""
+                        else -> parent
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isGlobalPrivatePath(privateRootPath: String, path: String): Boolean {
+        if (privateRootPath.isBlank() || path.isBlank()) return false
+        val root = canonicalOrSelf(privateRootPath)
+        val global = canonicalOrSelf(File(privateRootPath, "global").absolutePath)
+        val candidate = canonicalOrSelf(path)
+        val insideRoot = candidate == root || candidate.startsWith(root + File.separator)
+        return insideRoot && (candidate == global || candidate.startsWith(global + File.separator))
+    }
+
+    private fun canonicalOrSelf(path: String): String {
+        if (path.isBlank()) return path
+        return runCatching { File(path).canonicalPath }.getOrDefault(path)
+    }
+
+    // endregion
+
+    // region Markdown links
+
+    fun openMarkdownLink(context: Context, link: String, workspace: Workspace?) {
+        val trimmed = link.trim()
+        if (trimmed.isEmpty()) {
+            toast("链接为空")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val scheme = runCatching { Uri.parse(trimmed).scheme }.getOrNull()?.lowercase(Locale.ROOT)
+                when (scheme) {
+                    "http", "https", "content" -> {
+                        val uri = Uri.parse(trimmed)
+                        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            if (scheme == "content") {
+                                clipData = ClipData.newRawUri(trimmed, uri)
+                            }
+                        }
+                        startExternalIntent(context, intent, "未找到可打开该链接的应用")
+                    }
+
+                    "file" -> {
+                        val path = Uri.parse(trimmed).path
+                            ?: throw IllegalArgumentException("文件链接缺少路径")
+                        val (uri, mime) = resolveFileLink(context, path, workspace)
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            clipData = ClipData.newRawUri(trimmed, uri)
+                        }
+                        startExternalIntent(context, intent, "未找到可打开该文件的应用")
+                    }
+
+                    null -> {
+                        val (uri, mime) = resolveFileLink(context, trimmed, workspace)
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            clipData = ClipData.newRawUri(trimmed, uri)
+                        }
+                        startExternalIntent(context, intent, "未找到可打开该文件的应用")
+                    }
+
+                    else -> toast("不支持的链接类型：$scheme")
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                toast("无法打开链接：${linkErrorMessage(t)}")
+            }
+        }
+    }
+
+    private fun linkErrorMessage(t: Throwable): String {
+        val message = t.message?.takeIf { it.isNotBlank() } ?: "未知错误"
+        return when {
+            t is FileNotFoundException -> "文件不存在"
+            message.contains("只能为文件生成") -> "不支持直接打开目录"
+            else -> message
+        }
+    }
+
+    private suspend fun resolveFileLink(
+        context: Context,
+        link: String,
+        workspace: Workspace?,
+    ): Pair<Uri, String> = withContext(Dispatchers.IO) {
+        val clean = if (link.contains('%')) {
+            runCatching { Uri.decode(link) }.getOrDefault(link)
+        } else {
+            link
+        }
+        val resolved: Pair<Uri, String>
+        if (!clean.startsWith("/")) {
+            val targetWorkspace = workspace
+                ?: throw IllegalArgumentException("当前会话未关联工作区，无法打开相对路径")
+            val item = FileItem(
+                id = clean,
+                name = clean.substringAfterLast('/').ifBlank { clean },
+                path = clean,
+                isDirectory = false,
+            )
+            val uri = fileBrowser.uriForWorkspaceFile(targetWorkspace, item)
+            resolved = uri to resolveMime(context, uri, item.name)
+        } else {
+            val file = File(clean)
+            val canonical = runCatching { file.canonicalFile }.getOrElse {
+                throw IllegalArgumentException("路径无效：$clean")
+            }
+            if (canonical.isDirectory) {
+                throw IllegalArgumentException("不支持直接打开目录")
+            }
+            var resolvedUri: Uri? = null
+            if (workspace != null && workspace.rootPath.isNotBlank()) {
+                val root = runCatching { File(workspace.rootPath).canonicalFile }.getOrNull()
+                if (root != null && (canonical.path == root.path ||
+                        canonical.path.startsWith(root.path + File.separator))
+                ) {
+                    val relative = canonical.path
+                        .removePrefix(root.path)
+                        .trimStart(File.separatorChar)
+                        .replace(File.separatorChar, '/')
+                    val itemPath = if (workspace.treeUri.isNullOrBlank()) {
+                        canonical.absolutePath
+                    } else {
+                        relative
+                    }
+                    if (itemPath.isNotEmpty()) {
+                        val item = FileItem(
+                            id = canonical.absolutePath,
+                            name = canonical.name,
+                            path = itemPath,
+                            isDirectory = false,
+                            size = canonical.length(),
+                            mimeType = mimeTypeForName(canonical.name),
+                        )
+                        resolvedUri = fileBrowser.uriForWorkspaceFile(workspace, item)
+                    }
+                }
+            }
+            if (resolvedUri == null) {
+                val privateRoot = runCatching { File(fileBrowser.privateRootPath()).canonicalFile }.getOrNull()
+                val insidePrivate = privateRoot != null &&
+                    (canonical.path == privateRoot.path ||
+                        canonical.path.startsWith(privateRoot.path + File.separator))
+                if (insidePrivate) {
+                    val item = FileItem(
+                        id = canonical.absolutePath,
+                        name = canonical.name,
+                        path = canonical.absolutePath,
+                        isDirectory = false,
+                        size = canonical.length(),
+                        mimeType = mimeTypeForName(canonical.name),
+                    )
+                    resolvedUri = fileBrowser.uriForPrivateFile(item)
+                }
+            }
+            val uri = resolvedUri ?: fileBrowser.uriForFile(canonical)
+            resolved = uri to resolveMime(context, uri, canonical.name)
+        }
+        resolved
+    }
+
+    private fun resolveMime(context: Context, uri: Uri, name: String): String {
+        val fromResolver = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        return fromResolver?.takeIf { it.isNotBlank() }
+            ?: mimeTypeForName(name)
+            ?: "application/octet-stream"
+    }
+
+    private fun mimeTypeForName(name: String): String? {
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0 || dot == name.length - 1) return null
+        val extension = name.substring(dot + 1).lowercase(Locale.ROOT)
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+    }
+
+    private fun startExternalIntent(context: Context, intent: Intent, notFoundMessage: String) {
+        try {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: ActivityNotFoundException) {
+            toast(notFoundMessage)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            toast("无法打开应用：${t.message ?: "未知错误"}")
+        }
+    }
 
     // endregion
 
