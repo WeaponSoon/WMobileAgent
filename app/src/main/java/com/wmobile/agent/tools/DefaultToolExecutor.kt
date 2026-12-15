@@ -2,12 +2,24 @@ package com.wmobile.agent.tools
 
 import android.content.Context
 import com.wmobile.agent.domain.ToolCall
+import com.wmobile.agent.domain.WebFetchConfigStore
+import com.wmobile.agent.domain.WebSearchConfigStore
+import com.wmobile.agent.network.HeadlessWebViewEngine
+import com.wmobile.agent.network.WebFetchService
+import com.wmobile.agent.network.WebSearchService
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
-internal fun defaultAgentTools(): List<AgentTool> = listOf(
+internal fun defaultAgentTools(
+    searchConfigStore: WebSearchConfigStore,
+    webSearchService: WebSearchService,
+    webViewEngine: HeadlessWebViewEngine,
+    fetchConfigStore: WebFetchConfigStore,
+    webFetchService: WebFetchService,
+): List<AgentTool> = listOf(
     ReadTextTool(),
+    ReadImageTool(),
     WriteTextTool(),
     AppendTextTool(),
     ReplaceTextTool(),
@@ -15,13 +27,25 @@ internal fun defaultAgentTools(): List<AgentTool> = listOf(
     ListFilesTool(),
     PythonExecTool(),
     GitTool(),
+    WebSearchTool(searchConfigStore, webSearchService),
+    WebFetchTool(webViewEngine, fetchConfigStore, webFetchService),
 )
 
 class DefaultToolExecutor(
     context: Context,
-    private val tools: List<AgentTool> = defaultAgentTools(),
+    searchConfigStore: WebSearchConfigStore,
+    webSearchService: WebSearchService,
+    webViewEngine: HeadlessWebViewEngine,
+    fetchConfigStore: WebFetchConfigStore,
+    webFetchService: WebFetchService,
+    private val tools: List<AgentTool> = defaultAgentTools(
+        searchConfigStore,
+        webSearchService,
+        webViewEngine,
+        fetchConfigStore,
+        webFetchService,
+    ),
 ) : ToolExecutor {
-    @Suppress("unused")
     private val appContext: Context = context.applicationContext
 
     private val toolByName: Map<String, AgentTool> = tools.associateBy { it.definition.name }
@@ -42,7 +66,12 @@ class DefaultToolExecutor(
             )
         }
         return try {
-            tool.execute(arguments, context)
+            val effectiveContext = if (context.appContext == null) {
+                context.copy(appContext = appContext)
+            } else {
+                context
+            }
+            tool.execute(arguments, effectiveContext)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -54,6 +83,18 @@ class DefaultToolExecutor(
     }
 
     companion object {
-        fun defaultTools(): List<AgentTool> = defaultAgentTools()
+        fun defaultTools(
+            searchConfigStore: WebSearchConfigStore,
+            webSearchService: WebSearchService,
+            webViewEngine: HeadlessWebViewEngine,
+            fetchConfigStore: WebFetchConfigStore,
+            webFetchService: WebFetchService,
+        ): List<AgentTool> = defaultAgentTools(
+            searchConfigStore,
+            webSearchService,
+            webViewEngine,
+            fetchConfigStore,
+            webFetchService,
+        )
     }
 }

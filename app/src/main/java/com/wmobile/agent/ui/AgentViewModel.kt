@@ -21,7 +21,18 @@ import com.wmobile.agent.domain.Session
 import com.wmobile.agent.domain.UserMessageDraft
 import com.wmobile.agent.domain.Workspace
 import com.wmobile.agent.domain.AgentRepository
+import com.wmobile.agent.domain.DEFAULT_DEEPSEEK_FETCH_BASE_URL
+import com.wmobile.agent.domain.DEFAULT_DEEPSEEK_SEARCH_BASE_URL
+import com.wmobile.agent.domain.WebFetchConfigStatus
+import com.wmobile.agent.domain.WebFetchConfigStore
+import com.wmobile.agent.domain.WebSearchConfigStatus
+import com.wmobile.agent.domain.WebSearchConfigStore
+import com.wmobile.agent.domain.isValidHttpUrl
 import com.wmobile.agent.network.ModelGateway
+import com.wmobile.agent.network.WebFetchCallResult
+import com.wmobile.agent.network.WebFetchService
+import com.wmobile.agent.network.WebSearchCallResult
+import com.wmobile.agent.network.WebSearchService
 import com.wmobile.agent.runtime.SessionManager
 import com.wmobile.agent.data.FileBrowserRepository
 import com.wmobile.agent.data.FileItem
@@ -48,6 +59,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -78,6 +90,36 @@ data class DiscoveredModelsState(
     val providerName: String,
     val models: List<DiscoveredModel>,
 )
+
+data class WebSearchConfigUiState(
+    val loading: Boolean = true,
+    val baseUrl: String = DEFAULT_DEEPSEEK_SEARCH_BASE_URL,
+    val apiKey: String = "",
+    val enabled: Boolean = false,
+    val keyError: String? = null,
+)
+
+sealed interface WebSearchTestState {
+    data object Idle : WebSearchTestState
+    data object Running : WebSearchTestState
+    data class Success(val message: String) : WebSearchTestState
+    data class Failure(val message: String) : WebSearchTestState
+}
+
+data class WebFetchConfigUiState(
+    val loading: Boolean = true,
+    val baseUrl: String = DEFAULT_DEEPSEEK_FETCH_BASE_URL,
+    val apiKey: String = "",
+    val enabled: Boolean = false,
+    val keyError: String? = null,
+)
+
+sealed interface WebFetchTestState {
+    data object Idle : WebFetchTestState
+    data object Running : WebFetchTestState
+    data class Success(val message: String) : WebFetchTestState
+    data class Failure(val message: String) : WebFetchTestState
+}
 
 private data class ComposerDraft(
     val text: String,
@@ -118,6 +160,10 @@ class AgentViewModel(
     private val storageManager: StorageManager,
     private val gateway: ModelGateway,
     private val fileBrowser: FileBrowserRepository,
+    private val searchConfigStore: WebSearchConfigStore,
+    private val webSearchService: WebSearchService,
+    private val fetchConfigStore: WebFetchConfigStore,
+    private val webFetchService: WebFetchService,
 ) : ViewModel() {
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
@@ -214,6 +260,11 @@ class AgentViewModel(
     private val _publicPermissionRequest = MutableStateFlow<PublicPermissionRequest?>(null)
     val publicPermissionRequest: StateFlow<PublicPermissionRequest?> = _publicPermissionRequest.asStateFlow()
 
+    private val _allFilesAccessGranted = MutableStateFlow(
+        runCatching { storageManager.hasPublicStoragePermission() }.getOrDefault(false),
+    )
+    val allFilesAccessGranted: StateFlow<Boolean> = _allFilesAccessGranted.asStateFlow()
+
     private val _discoveredModels = MutableStateFlow<DiscoveredModelsState?>(null)
     val discoveredModels: StateFlow<DiscoveredModelsState?> = _discoveredModels.asStateFlow()
 
@@ -222,6 +273,74 @@ class AgentViewModel(
 
     private val _savingModels = MutableStateFlow(false)
     val savingModels: StateFlow<Boolean> = _savingModels.asStateFlow()
+
+    val webSearchConfig: StateFlow<WebSearchConfigUiState> =
+        searchConfigStore.observeConfig()
+            .map { status ->
+                when (status) {
+                    WebSearchConfigStatus.NotConfigured -> WebSearchConfigUiState(loading = false)
+                    is WebSearchConfigStatus.Ready -> WebSearchConfigUiState(
+                        loading = false,
+                        baseUrl = status.config.baseUrl,
+                        apiKey = status.config.apiKey,
+                        enabled = status.config.enabled,
+                    )
+                    is WebSearchConfigStatus.DecryptionFailed -> WebSearchConfigUiState(
+                        loading = false,
+                        baseUrl = status.baseUrl,
+                        apiKey = "",
+                        enabled = status.enabled,
+                        keyError = status.message,
+                    )
+                }
+            }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                emit(
+                    WebSearchConfigUiState(
+                        loading = false,
+                        keyError = "读取网页搜索配置失败：${error.message ?: "未知错误"}",
+                    )
+                )
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WebSearchConfigUiState())
+
+    private val _webSearchTestState = MutableStateFlow<WebSearchTestState>(WebSearchTestState.Idle)
+    val webSearchTestState: StateFlow<WebSearchTestState> = _webSearchTestState.asStateFlow()
+
+    val webFetchConfig: StateFlow<WebFetchConfigUiState> =
+        fetchConfigStore.observeConfig()
+            .map { status ->
+                when (status) {
+                    WebFetchConfigStatus.NotConfigured -> WebFetchConfigUiState(loading = false)
+                    is WebFetchConfigStatus.Ready -> WebFetchConfigUiState(
+                        loading = false,
+                        baseUrl = status.config.baseUrl,
+                        apiKey = status.config.apiKey,
+                        enabled = status.config.enabled,
+                    )
+                    is WebFetchConfigStatus.DecryptionFailed -> WebFetchConfigUiState(
+                        loading = false,
+                        baseUrl = status.baseUrl,
+                        apiKey = "",
+                        enabled = status.enabled,
+                        keyError = status.message,
+                    )
+                }
+            }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                emit(
+                    WebFetchConfigUiState(
+                        loading = false,
+                        keyError = "读取网页获取配置失败：${error.message ?: "未知错误"}",
+                    )
+                )
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WebFetchConfigUiState())
+
+    private val _webFetchTestState = MutableStateFlow<WebFetchTestState>(WebFetchTestState.Idle)
+    val webFetchTestState: StateFlow<WebFetchTestState> = _webFetchTestState.asStateFlow()
 
     private val _fileBrowserSession = MutableStateFlow<FileBrowserSession?>(null)
     val fileBrowserSession: StateFlow<FileBrowserSession?> = _fileBrowserSession.asStateFlow()
@@ -323,6 +442,26 @@ class AgentViewModel(
         }
     }
 
+    fun requestAllFilesAccess() {
+        val useLegacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !_allFilesAccessGranted.value
+        val intent = if (useLegacy) {
+            null
+        } else {
+            runCatching { storageManager.publicStoragePermissionIntent() }.getOrNull()
+        }
+        if (!useLegacy && intent == null) {
+            _errorDialog.value = "无法获取存储授权界面，请在系统设置中搜索“所有文件访问权限”"
+            return
+        }
+        _publicPermissionRequest.value = PublicPermissionRequest(
+            id = ++permissionRequestCounter,
+            workspaceName = "",
+            requestedPath = "",
+            intent = intent,
+            useLegacyPermission = useLegacy,
+        )
+    }
+
     fun onPublicPermissionRequestHandled(id: Long) {
         if (_publicPermissionRequest.value?.id == id) {
             _publicPermissionRequest.value = null
@@ -335,8 +474,9 @@ class AgentViewModel(
     }
 
     fun onPublicPermissionResult(legacyGranted: Boolean? = null) {
-        val pending = pendingPublicWorkspace ?: return
         val hasPermission = runCatching { storageManager.hasPublicStoragePermission() }.getOrDefault(false)
+        _allFilesAccessGranted.value = hasPermission
+        val pending = pendingPublicWorkspace ?: return
         if (legacyGranted == true || hasPermission) {
             pendingPublicWorkspace = null
             createPublicWorkspace(pending.name, pending.requestedPath)
@@ -348,6 +488,9 @@ class AgentViewModel(
 
     fun onAppResumed() {
         workspaceCheckTick.update { it + 1 }
+        _allFilesAccessGranted.value = runCatching {
+            storageManager.hasPublicStoragePermission()
+        }.getOrDefault(false)
         val pending = pendingPublicWorkspace ?: return
         if (_publicPermissionRequest.value != null) return
         val hasPermission = runCatching { storageManager.hasPublicStoragePermission() }.getOrDefault(false)
@@ -1595,6 +1738,175 @@ class AgentViewModel(
                 _snackbarEvents.tryEmit("保存模型列表失败：${t.message ?: "未知错误"}")
             } finally {
                 _savingModels.value = false
+            }
+        }
+    }
+
+    // endregion
+
+    // region Web search
+
+    fun clearWebSearchTestState() {
+        if (_webSearchTestState.value !is WebSearchTestState.Running) {
+            _webSearchTestState.value = WebSearchTestState.Idle
+        }
+    }
+
+    fun saveWebSearchConfig(baseUrl: String, apiKey: String, enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                val url = baseUrl.trim()
+                val key = apiKey.trim()
+                if (key.isEmpty()) throw IllegalArgumentException("请输入 API Key")
+                if (!isValidHttpUrl(url)) {
+                    throw IllegalArgumentException("API 地址必须是以 http:// 或 https:// 开头的有效 URL")
+                }
+                searchConfigStore.saveConfig(url, key, enabled)
+                _webSearchTestState.value = WebSearchTestState.Idle
+                toast("已保存网页搜索配置")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _snackbarEvents.tryEmit("保存网页搜索配置失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun testWebSearchConfig() {
+        if (_webSearchTestState.value is WebSearchTestState.Running) return
+        _webSearchTestState.value = WebSearchTestState.Running
+        viewModelScope.launch {
+            try {
+                val status = searchConfigStore.getConfigStatus()
+                val failure = when (status) {
+                    WebSearchConfigStatus.NotConfigured ->
+                        "尚未保存网页搜索配置，请先填写并保存后再测试连接。"
+                    is WebSearchConfigStatus.DecryptionFailed -> status.message
+                    is WebSearchConfigStatus.Ready -> {
+                        val config = status.config
+                        when {
+                            config.apiKey.isBlank() ->
+                                "网页搜索未配置 API Key：请前往“设置→网页搜索”填写 API Key 并保存。"
+                            !isValidHttpUrl(config.baseUrl) ->
+                                "网页搜索 API 地址无效：请在“设置→网页搜索”填写有效的 http/https 地址并保存。"
+                            else -> null
+                        }
+                    }
+                }
+                if (failure != null) {
+                    _webSearchTestState.value = WebSearchTestState.Failure(failure)
+                    return@launch
+                }
+                val config = (status as WebSearchConfigStatus.Ready).config
+                when (
+                    val result = webSearchService.search(
+                        baseUrl = config.baseUrl,
+                        apiKey = config.apiKey,
+                        query = "DeepSeek",
+                        count = 1,
+                        includeContent = false,
+                        timeoutSeconds = 10,
+                    )
+                ) {
+                    is WebSearchCallResult.Success -> {
+                        val count = result.results.size
+                        _webSearchTestState.value = WebSearchTestState.Success(
+                            if (count == 0) "连接成功：搜索 API 返回 0 条结果" else "连接成功：搜索 API 返回 $count 条结果"
+                        )
+                    }
+                    is WebSearchCallResult.Failure -> {
+                        _webSearchTestState.value = WebSearchTestState.Failure(result.message)
+                    }
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _webSearchTestState.value = WebSearchTestState.Failure(
+                    "测试连接失败：${t.message ?: "未知错误"}"
+                )
+            }
+        }
+    }
+
+    // endregion
+
+    // region Web fetch
+
+    fun clearWebFetchTestState() {
+        if (_webFetchTestState.value !is WebFetchTestState.Running) {
+            _webFetchTestState.value = WebFetchTestState.Idle
+        }
+    }
+
+    fun saveWebFetchConfig(baseUrl: String, apiKey: String, enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                val url = baseUrl.trim()
+                val key = apiKey.trim()
+                if (key.isEmpty()) throw IllegalArgumentException("请输入 API Key")
+                if (!isValidHttpUrl(url)) {
+                    throw IllegalArgumentException("API 地址必须是以 http:// 或 https:// 开头的有效 URL")
+                }
+                fetchConfigStore.saveConfig(url, key, enabled)
+                _webFetchTestState.value = WebFetchTestState.Idle
+                toast("已保存网页获取配置")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _snackbarEvents.tryEmit("保存网页获取配置失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun testWebFetchConfig() {
+        if (_webFetchTestState.value is WebFetchTestState.Running) return
+        _webFetchTestState.value = WebFetchTestState.Running
+        viewModelScope.launch {
+            try {
+                val status = fetchConfigStore.getConfigStatus()
+                val failure = when (status) {
+                    WebFetchConfigStatus.NotConfigured ->
+                        "尚未保存网页获取配置，请先填写并保存后再测试连接。"
+                    is WebFetchConfigStatus.DecryptionFailed -> status.message
+                    is WebFetchConfigStatus.Ready -> {
+                        val config = status.config
+                        when {
+                            config.apiKey.isBlank() ->
+                                "网页获取未配置 API Key：请前往“设置→网页获取”填写 API Key 并保存。"
+                            !isValidHttpUrl(config.baseUrl) ->
+                                "网页获取 API 地址无效：请在“设置→网页获取”填写有效的 http/https 地址并保存。"
+                            else -> null
+                        }
+                    }
+                }
+                if (failure != null) {
+                    _webFetchTestState.value = WebFetchTestState.Failure(failure)
+                    return@launch
+                }
+                val config = (status as WebFetchConfigStatus.Ready).config
+                when (
+                    val result = webFetchService.fetch(
+                        baseUrl = config.baseUrl,
+                        apiKey = config.apiKey,
+                        url = "https://example.com",
+                        timeoutSeconds = 10,
+                    )
+                ) {
+                    is WebFetchCallResult.Success -> {
+                        val title = result.title?.trim().orEmpty()
+                        val detail = if (title.isNotEmpty()) {
+                            "网页获取 API 返回《$title》（${result.content.length} 字符 Markdown）"
+                        } else {
+                            "网页获取 API 返回 ${result.content.length} 字符 Markdown"
+                        }
+                        _webFetchTestState.value = WebFetchTestState.Success("连接成功：$detail")
+                    }
+                    is WebFetchCallResult.Failure -> {
+                        _webFetchTestState.value = WebFetchTestState.Failure(result.message)
+                    }
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _webFetchTestState.value = WebFetchTestState.Failure(
+                    "测试连接失败：${t.message ?: "未知错误"}"
+                )
             }
         }
     }

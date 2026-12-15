@@ -25,8 +25,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -63,8 +66,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wmobile.agent.domain.ApiProtocol
 import com.wmobile.agent.domain.DiscoveredModel
 import com.wmobile.agent.domain.ModelConfig
+import com.wmobile.agent.domain.DEFAULT_DEEPSEEK_FETCH_BASE_URL
+import com.wmobile.agent.domain.DEFAULT_DEEPSEEK_SEARCH_BASE_URL
 import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.ProviderTemplates
+import com.wmobile.agent.domain.isValidHttpUrl
 import java.util.UUID
 
 private data class HeaderEntry(
@@ -81,11 +87,17 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     val loadingModelsProviderId by viewModel.loadingModelsProviderId.collectAsStateWithLifecycle()
     val discoveredModels by viewModel.discoveredModels.collectAsStateWithLifecycle()
     val savingModels by viewModel.savingModels.collectAsStateWithLifecycle()
+    val webSearchConfig by viewModel.webSearchConfig.collectAsStateWithLifecycle()
+    val webSearchTestState by viewModel.webSearchTestState.collectAsStateWithLifecycle()
+    val webFetchConfig by viewModel.webFetchConfig.collectAsStateWithLifecycle()
+    val webFetchTestState by viewModel.webFetchTestState.collectAsStateWithLifecycle()
 
     var editingProviderId by rememberSaveable { mutableStateOf<String?>(null) }
     var draftProvider by remember { mutableStateOf<ProviderConfig?>(null) }
     var showNewProviderDialog by rememberSaveable { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<ProviderConfig?>(null) }
+    var showWebSearchSettings by rememberSaveable { mutableStateOf(false) }
+    var showWebFetchSettings by rememberSaveable { mutableStateOf(false) }
 
     val defaultIds = remember { ProviderTemplates.defaults.map { it.id }.toSet() }
     val editingProvider = editingProviderId?.let { id ->
@@ -108,14 +120,28 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                 draftProvider = null
             },
         )
+    } else if (showWebSearchSettings) {
+        WebSearchSettingsScreen(
+            viewModel = viewModel,
+            state = webSearchConfig,
+            testState = webSearchTestState,
+            onBack = { showWebSearchSettings = false },
+        )
+    } else if (showWebFetchSettings) {
+        WebFetchSettingsScreen(
+            viewModel = viewModel,
+            state = webFetchConfig,
+            testState = webFetchTestState,
+            onBack = { showWebFetchSettings = false },
+        )
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
                 title = {
                     Column {
-                        Text("供应商")
+                        Text("设置")
                         Text(
-                            text = "共 ${providers.size} 个",
+                            text = "模型供应商 ${providers.size} 个",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -127,6 +153,26 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     }
                 },
             )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                WebSearchCard(
+                    state = webSearchConfig,
+                    onClick = { showWebSearchSettings = true },
+                )
+                WebFetchCard(
+                    state = webFetchConfig,
+                    onClick = { showWebFetchSettings = true },
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
             when {
                 initializing && providers.isEmpty() -> {
                     Column(
@@ -196,6 +242,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     }
                 }
             }
+            }
         }
     }
 
@@ -245,6 +292,521 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun WebSearchCard(
+    state: WebSearchConfigUiState,
+    onClick: () -> Unit,
+) {
+    val statusText = when {
+        state.loading -> "加载中…"
+        state.keyError != null -> "API Key 读取失败，请重新填写"
+        !state.enabled -> "未启用"
+        state.apiKey.isBlank() -> "未配置 API Key"
+        !isValidHttpUrl(state.baseUrl) -> "API 地址无效"
+        else -> "已启用 · DeepSeek"
+    }
+    val statusColor = when {
+        state.loading || !state.enabled || state.apiKey.isBlank() || state.keyError != null || !isValidHttpUrl(state.baseUrl) ->
+            MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.primary
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "网页搜索",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = state.baseUrl.ifBlank { DEFAULT_DEEPSEEK_SEARCH_BASE_URL },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusColor,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebFetchCard(
+    state: WebFetchConfigUiState,
+    onClick: () -> Unit,
+) {
+    val statusText = when {
+        state.loading -> "加载中…"
+        state.keyError != null -> "API Key 读取失败，请重新填写"
+        !state.enabled -> "未启用"
+        state.apiKey.isBlank() -> "未配置 API Key"
+        !isValidHttpUrl(state.baseUrl) -> "API 地址无效"
+        else -> "已启用 · DeepSeek"
+    }
+    val statusColor = when {
+        state.loading || !state.enabled || state.apiKey.isBlank() || state.keyError != null || !isValidHttpUrl(state.baseUrl) ->
+            MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.primary
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Download,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "网页获取",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = state.baseUrl.ifBlank { DEFAULT_DEEPSEEK_FETCH_BASE_URL },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusColor,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WebFetchSettingsScreen(
+    viewModel: AgentViewModel,
+    state: WebFetchConfigUiState,
+    testState: WebFetchTestState,
+    onBack: () -> Unit,
+) {
+    var baseUrl by rememberSaveable { mutableStateOf(state.baseUrl) }
+    var apiKey by rememberSaveable { mutableStateOf(state.apiKey) }
+    var enabled by rememberSaveable { mutableStateOf(state.enabled) }
+    var showApiKey by rememberSaveable { mutableStateOf(false) }
+    var validationError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(state.loading) {
+        if (!state.loading) {
+            baseUrl = state.baseUrl
+            apiKey = state.apiKey
+            enabled = state.enabled
+            validationError = state.keyError
+        }
+    }
+
+    fun saveConfig() {
+        val url = baseUrl.trim()
+        val key = apiKey.trim()
+        val error = when {
+            url.isEmpty() -> "请输入 API 地址"
+            !isValidHttpUrl(url) -> "API 地址必须是以 http:// 或 https:// 开头的有效 URL"
+            key.isEmpty() -> "请输入 API Key"
+            else -> null
+        }
+        if (error != null) {
+            validationError = error
+        } else {
+            validationError = null
+            viewModel.saveWebFetchConfig(url, key, enabled)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text("网页获取") },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                }
+            },
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "配置 DeepSeek 网页获取 API，供 web_fetch（provider=deepseek）静态获取网页 Markdown 内容。" +
+                    "保存后工具无需重启即可读取最新配置。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OutlinedTextField(
+                value = "DeepSeek",
+                onValueChange = {},
+                label = { Text("供应商") },
+                readOnly = true,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            OutlinedTextField(
+                value = baseUrl,
+                onValueChange = {
+                    baseUrl = it
+                    validationError = null
+                },
+                label = { Text("API 地址") },
+                placeholder = { Text(DEFAULT_DEEPSEEK_FETCH_BASE_URL) },
+                supportingText = { Text("默认 $DEFAULT_DEEPSEEK_FETCH_BASE_URL，可修改为代理地址") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = {
+                    apiKey = it
+                    validationError = null
+                },
+                label = { Text("API Key") },
+                singleLine = true,
+                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    TextButton(onClick = { showApiKey = !showApiKey }) {
+                        Text(if (showApiKey) "隐藏" else "显示")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { enabled = !enabled },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("启用网页获取", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "关闭后 web_fetch（provider=deepseek）会返回未启用提示",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { enabled = it },
+                )
+            }
+
+            val error = validationError
+            if (error != null) {
+                Text(
+                    text = error,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = { saveConfig() },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("保存")
+                }
+                OutlinedButton(
+                    onClick = { viewModel.testWebFetchConfig() },
+                    enabled = testState !is WebFetchTestState.Running,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (testState is WebFetchTestState.Running) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(if (testState is WebFetchTestState.Running) "测试中…" else "测试连接")
+                }
+            }
+
+            Text(
+                text = "测试连接使用当前已保存的配置，会向 https://example.com 发送一次真实网页获取请求（可能产生一次计费请求）。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            when (testState) {
+                WebFetchTestState.Idle -> Unit
+                WebFetchTestState.Running -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Text("正在测试连接…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                is WebFetchTestState.Success -> {
+                    Text(
+                        text = "成功：${testState.message}",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                is WebFetchTestState.Failure -> {
+                    Text(
+                        text = "失败：${testState.message}",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WebSearchSettingsScreen(
+    viewModel: AgentViewModel,
+    state: WebSearchConfigUiState,
+    testState: WebSearchTestState,
+    onBack: () -> Unit,
+) {
+    var baseUrl by rememberSaveable { mutableStateOf(state.baseUrl) }
+    var apiKey by rememberSaveable { mutableStateOf(state.apiKey) }
+    var enabled by rememberSaveable { mutableStateOf(state.enabled) }
+    var showApiKey by rememberSaveable { mutableStateOf(false) }
+    var validationError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(state.loading) {
+        if (!state.loading) {
+            baseUrl = state.baseUrl
+            apiKey = state.apiKey
+            enabled = state.enabled
+            validationError = state.keyError
+        }
+    }
+
+    fun saveConfig() {
+        val url = baseUrl.trim()
+        val key = apiKey.trim()
+        val error = when {
+            url.isEmpty() -> "请输入 API 地址"
+            !isValidHttpUrl(url) -> "API 地址必须是以 http:// 或 https:// 开头的有效 URL"
+            key.isEmpty() -> "请输入 API Key"
+            else -> null
+        }
+        if (error != null) {
+            validationError = error
+        } else {
+            validationError = null
+            viewModel.saveWebSearchConfig(url, key, enabled)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text("网页搜索") },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                }
+            },
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "配置 DeepSeek 网页搜索 API，供 web_search 工具使用。保存后工具无需重启即可读取最新配置。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OutlinedTextField(
+                value = "DeepSeek",
+                onValueChange = {},
+                label = { Text("供应商") },
+                readOnly = true,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            OutlinedTextField(
+                value = baseUrl,
+                onValueChange = {
+                    baseUrl = it
+                    validationError = null
+                },
+                label = { Text("API 地址") },
+                placeholder = { Text(DEFAULT_DEEPSEEK_SEARCH_BASE_URL) },
+                supportingText = { Text("默认 $DEFAULT_DEEPSEEK_SEARCH_BASE_URL，可修改为代理地址") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = {
+                    apiKey = it
+                    validationError = null
+                },
+                label = { Text("API Key") },
+                singleLine = true,
+                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    TextButton(onClick = { showApiKey = !showApiKey }) {
+                        Text(if (showApiKey) "隐藏" else "显示")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { enabled = !enabled },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("启用网页搜索", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "关闭后 web_search 会返回未启用提示",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { enabled = it },
+                )
+            }
+
+            val error = validationError
+            if (error != null) {
+                Text(
+                    text = error,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = { saveConfig() },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("保存")
+                }
+                OutlinedButton(
+                    onClick = { viewModel.testWebSearchConfig() },
+                    enabled = testState !is WebSearchTestState.Running,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (testState is WebSearchTestState.Running) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(if (testState is WebSearchTestState.Running) "测试中…" else "测试连接")
+                }
+            }
+
+            Text(
+                text = "测试连接使用当前已保存的配置，会发送一次真实搜索请求（可能计费）。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            when (testState) {
+                WebSearchTestState.Idle -> Unit
+                WebSearchTestState.Running -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Text("正在测试连接…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                is WebSearchTestState.Success -> {
+                    Text(
+                        text = "成功：${testState.message}",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                is WebSearchTestState.Failure -> {
+                    Text(
+                        text = "失败：${testState.message}",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
     }
 }
 

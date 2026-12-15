@@ -15,8 +15,10 @@ import java.io.File
         MessageEntity::class,
         ProviderEntity::class,
         ModelEntity::class,
+        WebSearchConfigEntity::class,
+        WebFetchConfigEntity::class,
     ],
-    version = 5,
+    version = 7,
     exportSchema = true,
 )
 abstract class AgentDatabase : RoomDatabase() {
@@ -25,6 +27,8 @@ abstract class AgentDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
     abstract fun providerDao(): ProviderDao
     abstract fun modelDao(): ModelDao
+    abstract fun webSearchConfigDao(): WebSearchConfigDao
+    abstract fun webFetchConfigDao(): WebFetchConfigDao
 
     companion object {
         private const val DATABASE_NAME = "agent.db"
@@ -164,6 +168,38 @@ abstract class AgentDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `web_search_configs` (
+                        `id` TEXT NOT NULL,
+                        `baseUrl` TEXT NOT NULL,
+                        `encryptedApiKey` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `web_fetch_configs` (
+                        `id` TEXT NOT NULL,
+                        `baseUrl` TEXT NOT NULL,
+                        `encryptedApiKey` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         @Volatile
         private var instance: AgentDatabase? = null
 
@@ -182,7 +218,7 @@ abstract class AgentDatabase : RoomDatabase() {
                 }
             }
             return Room.databaseBuilder(appContext, AgentDatabase::class.java, dbFile.absolutePath)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
         }
     }

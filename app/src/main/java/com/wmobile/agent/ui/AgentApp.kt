@@ -143,7 +143,7 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                        label = { Text("供应商") },
+                        label = { Text("设置") },
                     )
                 }
             }

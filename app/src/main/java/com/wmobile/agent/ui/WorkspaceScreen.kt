@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -62,6 +63,7 @@ fun WorkspaceScreen(viewModel: AgentViewModel) {
     val workspaces by viewModel.workspaces.collectAsStateWithLifecycle()
     val initializing by viewModel.initializing.collectAsStateWithLifecycle()
     val missingWorkspaceIds by viewModel.missingWorkspaceIds.collectAsStateWithLifecycle()
+    val allFilesAccessGranted by viewModel.allFilesAccessGranted.collectAsStateWithLifecycle()
     val browserSession by viewModel.fileBrowserSession.collectAsStateWithLifecycle()
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Workspace?>(null) }
@@ -94,6 +96,38 @@ fun WorkspaceScreen(viewModel: AgentViewModel) {
                 }
             },
         )
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            tonalElevation = 1.dp,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("管理所有文件", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (allFilesAccessGranted) {
+                            "已授权，Python 和 Git 可直接访问公共工作区"
+                        } else {
+                            "供 Python、Git 访问公共工作区；开启时跳转系统授权页面"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = allFilesAccessGranted,
+                    onCheckedChange = { viewModel.requestAllFilesAccess() },
+                )
+            }
+        }
         when {
             initializing && workspaces.isEmpty() -> {
                 Column(

@@ -1,6 +1,7 @@
 package com.wmobile.agent.runtime
 
 import com.wmobile.agent.domain.AgentRepository
+import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
 import com.wmobile.agent.domain.Message
 import com.wmobile.agent.domain.MessageRole
@@ -75,6 +76,7 @@ class DefaultSessionManager(
                 if (session.archived) {
                     return@launchSessionTask
                 }
+                recoverInterruptedToolCalls(sessionId)
                 val model = repository.getModel(session.modelId)
                 if (model == null) {
                     appendSystemError(sessionId, "无法压缩上下文：未找到模型配置（${session.modelId}）")
@@ -175,6 +177,7 @@ class DefaultSessionManager(
             if (session.archived) {
                 return
             }
+            recoverInterruptedToolCalls(sessionId)
             val model = repository.getModel(session.modelId)
             if (model == null) {
                 appendSystemError(sessionId, "无法发送消息：未找到模型配置（${session.modelId}）")
@@ -301,6 +304,7 @@ class DefaultSessionManager(
                     break
                 }
 
+                val toolAttachments = mutableListOf<Pair<String, Attachment>>()
                 for (call in toolCalls) {
                     currentCoroutineContext().ensureActive()
                     val result = try {
@@ -325,6 +329,31 @@ class DefaultSessionManager(
                             createdAt = System.currentTimeMillis(),
                         ),
                     )
+                    if (!result.isError && result.attachments.isNotEmpty()) {
+                        result.attachments.forEach { attachment ->
+                            toolAttachments.add(call.id to attachment)
+                        }
+                    }
+                }
+                if (toolAttachments.isNotEmpty()) {
+                    val reminderContent = buildString {
+                        appendLine("<system-reminder>")
+                        appendLine("以下图片由对应工具调用读取，已作为附件附在本消息中：")
+                        toolAttachments.forEach { (callId, attachment) ->
+                            appendLine("- callId: $callId, path: ${attachment.path}")
+                        }
+                        append("</system-reminder>")
+                    }
+                    repository.appendMessage(
+                        Message(
+                            sessionId = sessionId,
+                            role = MessageRole.USER,
+                            content = reminderContent,
+                            attachments = toolAttachments.map { it.second },
+                            status = MessageStatus.COMPLETE,
+                            createdAt = System.currentTimeMillis(),
+                        ),
+                    )
                 }
                 activeSession = maybeAutoCompress(sessionId, activeSession, model, provider)
             }
@@ -343,6 +372,52 @@ class DefaultSessionManager(
             }
         }
     }
+
+    private suspend fun recoverInterruptedToolCalls(sessionId: String) {
+        withContext(NonCancellable) {
+            val messages = repository.getMessages(sessionId)
+            if (messages.isEmpty()) return@withContext
+            messages
+                .filter { it.status == MessageStatus.STREAMING }
+                .forEach { message ->
+                    repository.updateMessage(message.copy(status = MessageStatus.COMPLETE))
+                }
+            val answeredCallIds = HashSet<String>()
+            messages.forEach { message ->
+                if (message.role == MessageRole.TOOL) {
+                    message.toolCallId?.takeIf { it.isNotBlank() }?.let { answeredCallIds.add(it) }
+                }
+            }
+            val missingCalls = mutableListOf<ToolCall>()
+            messages.forEach { message ->
+                if (message.role != MessageRole.ASSISTANT) return@forEach
+                message.toolCalls.forEach { call ->
+                    if (call.id.isNotBlank() && answeredCallIds.add(call.id)) {
+                        missingCalls.add(call)
+                    }
+                }
+            }
+            missingCalls.forEach { call ->
+                repository.appendMessage(
+                    Message(
+                        sessionId = sessionId,
+                        role = MessageRole.TOOL,
+                        content = interruptedToolResultContent(call),
+                        toolCallId = call.id,
+                        toolName = call.name,
+                        toolArguments = call.argumentsJson,
+                        status = MessageStatus.COMPLETE,
+                        createdAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun interruptedToolResultContent(call: ToolCall): String =
+        "未收到工具调用 ${call.name}（callId: ${call.id}）的执行结果：" +
+            "应用进程被杀、停止会话或外部中断导致未收到结果。" +
+            "这不是工具返回的业务失败，无法判断工具本身是否已执行以及状态如何；需要时请重新调用该工具重试。"
 
     private suspend fun maybeAutoCompress(
         sessionId: String,
@@ -431,6 +506,7 @@ class DefaultSessionManager(
     }
 
     private fun resolveWorkspaceForSession(workspace: Workspace): Workspace {
+        if (!workspace.treeUri.isNullOrBlank()) return workspace
         val usable = workspace.rootPath.isNotBlank() &&
             runCatching { File(workspace.rootPath).isDirectory }.getOrDefault(false)
         return if (usable) workspace else workspace.copy(rootPath = "")
@@ -444,21 +520,30 @@ class DefaultSessionManager(
         val builder = StringBuilder()
         builder.append("你是运行在移动设备上的编程助手 WMobileAgent。\n")
         builder.append("当前工作区：${workspace.name}\n")
-        val rootPath = if (effectiveWorkspace.rootPath.isNotBlank()) {
-            effectiveWorkspace.rootPath
-        } else if (workspace.rootPath.isNotBlank()) {
-            "${workspace.rootPath}（不存在）"
-        } else {
-            "（空）"
+        val hasSafTree = !workspace.treeUri.isNullOrBlank()
+        val rootPath = when {
+            effectiveWorkspace.rootPath.isNotBlank() -> effectiveWorkspace.rootPath
+            hasSafTree -> "（SAF 授权目录）"
+            workspace.rootPath.isNotBlank() -> "${workspace.rootPath}（不存在）"
+            else -> "（空）"
         }
         builder.append("工作区根目录：$rootPath\n")
-        if (effectiveWorkspace.rootPath.isBlank()) {
+        if (hasSafTree) {
+            builder.append("当前工作区通过 SAF 目录授权访问（treeUri=${workspace.treeUri}）。\n")
+            builder.append(
+                "可以正常使用 list_files、read_text、write_text、append_text、replace_text、delete_file、read_image " +
+                    "以及 web_fetch（output=file 可写入 SAF 工作区）访问文件（支持相对路径及可映射到工作区的绝对路径），" +
+                    "支持中文文件名、嵌套目录和递归列表；" +
+                    "目录为空与读取/授权失败会分别返回明确结果，授权失败时不要当作空目录。\n"
+            )
+            builder.append(
+                "注意：python_exec 和 git 依赖直接文件系统路径；若应用未获得“所有文件访问权限”（MANAGE_EXTERNAL_STORAGE），" +
+                    "它们无法直接访问 SAF 工作区中的文件，调用会返回权限限制错误。请优先使用上述 SAF 文件工具，" +
+                    "或请用户授予“所有文件访问权限”后再使用 python_exec/git。\n"
+            )
+        } else if (effectiveWorkspace.rootPath.isBlank()) {
             builder.append("注意：当前工作目录为空/目录不存在，无法通过工作区相对路径访问文件，请不要假设该目录可读写。\n")
-            if (!workspace.treeUri.isNullOrBlank()) {
-                builder.append("当前工作区仅提供了 SAF 目录 URI（${workspace.treeUri}），现有文件工具不支持通过 SAF 访问相对路径，调用时会返回明确错误；读写文件时请使用绝对路径，或更换为本地目录工作区。\n")
-            } else {
-                builder.append("仍可使用绝对路径读写文件，或请用户修复工作区目录设置。\n")
-            }
+            builder.append("仍可使用绝对路径读写文件，或请用户修复工作区目录设置。\n")
         }
         builder.append("请在当前工作区内完成用户任务，修改文件前先查看现有内容，不要臆造工具执行结果。\n")
         if (tools.isNotEmpty()) {

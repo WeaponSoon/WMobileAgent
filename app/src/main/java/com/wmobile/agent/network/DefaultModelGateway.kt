@@ -578,43 +578,58 @@ class DefaultModelGateway(
     }
 
     private fun sanitizeToolSequence(messages: List<ApiMessage>): List<ApiMessage> {
+        val toolIndicesByCallId = HashMap<String, ArrayDeque<Int>>()
+        messages.forEachIndexed { index, message ->
+            if (message.role == MessageRole.TOOL) {
+                val callId = message.toolCallId
+                if (!callId.isNullOrBlank()) {
+                    toolIndicesByCallId.getOrPut(callId) { ArrayDeque() }.addLast(index)
+                }
+            }
+        }
+
+        val assignedToolOwner = HashMap<Int, Int>()
+        val matchedToolsByAssistant = HashMap<Int, List<ApiMessage>>()
+        messages.forEachIndexed { index, message ->
+            if (message.role != MessageRole.ASSISTANT || message.toolCalls.isEmpty()) return@forEachIndexed
+            val matched = mutableListOf<Pair<Int, ApiMessage>>()
+            message.toolCalls.forEach { call ->
+                val toolIndex = toolIndicesByCallId[call.id]?.removeFirstOrNull() ?: return@forEach
+                if (assignedToolOwner.put(toolIndex, index) == null) {
+                    matched.add(toolIndex to messages[toolIndex])
+                }
+            }
+            matchedToolsByAssistant[index] = matched.sortedBy { it.first }.map { it.second }
+        }
+
         val result = mutableListOf<ApiMessage>()
-        var i = 0
-        while (i < messages.size) {
-            val message = messages[i]
-            if (message.role == MessageRole.ASSISTANT && message.toolCalls.isNotEmpty()) {
-                result.add(message)
-                i++
-                val expectedIds = message.toolCalls.map { it.id }.toSet()
-                val seen = mutableSetOf<String>()
-                while (i < messages.size && messages[i].role == MessageRole.TOOL) {
-                    val toolMessage = messages[i]
-                    val callId = toolMessage.toolCallId
-                    if (callId != null && callId in expectedIds && seen.add(callId)) {
-                        result.add(toolMessage)
-                    } else {
-                        result.add(orphanToolAsUserMessage(toolMessage))
-                    }
-                    i++
-                }
-                message.toolCalls.forEach { call ->
-                    if (call.id !in seen) {
-                        result.add(
-                            ApiMessage(
-                                role = MessageRole.TOOL,
-                                content = "（工具调用尚未执行或已中断）",
-                                toolCallId = call.id,
-                                toolName = call.name,
-                            ),
-                        )
+        messages.forEachIndexed { index, message ->
+            when {
+                message.role == MessageRole.ASSISTANT && message.toolCalls.isNotEmpty() -> {
+                    result.add(message)
+                    val matched = matchedToolsByAssistant[index].orEmpty()
+                    matched.forEach { result.add(it) }
+                    val matchedIds = matched.mapNotNull { it.toolCallId }.toSet()
+                    val emittedMissingIds = mutableSetOf<String>()
+                    message.toolCalls.forEach { call ->
+                        if (call.id !in matchedIds && emittedMissingIds.add(call.id)) {
+                            result.add(
+                                ApiMessage(
+                                    role = MessageRole.TOOL,
+                                    content = MISSING_TOOL_RESULT_TEXT,
+                                    toolCallId = call.id,
+                                    toolName = call.name,
+                                ),
+                            )
+                        }
                     }
                 }
-            } else if (message.role == MessageRole.TOOL) {
-                result.add(orphanToolAsUserMessage(message))
-                i++
-            } else {
-                result.add(message)
-                i++
+                message.role == MessageRole.TOOL -> {
+                    if (index !in assignedToolOwner) {
+                        result.add(orphanToolAsUserMessage(message))
+                    }
+                }
+                else -> result.add(message)
             }
         }
         return result
@@ -1212,6 +1227,8 @@ class DefaultModelGateway(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val DEFAULT_REASONING_LEVELS = listOf("low", "medium", "high")
         private const val ANTHROPIC_MIN_THINKING_BUDGET = 1024
+        private const val MISSING_TOOL_RESULT_TEXT =
+            "（工具调用没有返回结果：可能由应用停止、进程终止或外部中断导致，不是工具自身业务失败；无法判断工具状态与是否已执行，可重试）"
         private val ANTHROPIC_DEFAULT_REASONING_LEVELS =
             setOf("default", "auto", "none", "off", "disabled")
         private val json = Json {

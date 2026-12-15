@@ -18,7 +18,8 @@ class GitTool : AgentTool {
             "action 支持 init/status/add/commit/log/diff。" +
             "init/status/add/commit/log/diff 均在 path 指定的目录（默认工作区根目录）或其上层工作区范围内定位仓库；" +
             "files 用于 add 指定文件或 diff 路径过滤（相对于仓库根目录）；" +
-            "commit 需要 message，author/email 缺省时使用 WMobile Agent <agent@wmobile.local>；log 支持 maxCount。",
+            "commit 需要 message，author/email 缺省时使用 WMobile Agent <agent@wmobile.local>；log 支持 maxCount。" +
+            "工作区仅通过 SAF 授权且未授予“所有文件访问权限”时，Git 无法直接访问工作区文件，会返回明确错误。",
         parameters = objectSchema(
             properties = mapOf(
                 "action" to stringEnumSchema(
@@ -40,13 +41,18 @@ class GitTool : AgentTool {
         val action = arguments.requireString("action").trim().lowercase(Locale.ROOT)
         val pathArg = arguments.optionalString("path")?.takeIf { it.isNotBlank() }
         val files = arguments.optionalStringList("files")
-        val fs = WorkspaceFs(context.workspace.rootPath, context.workspace.treeUri)
+        val safWorkspace = !context.workspace.treeUri.isNullOrBlank()
+        if (safWorkspace) {
+            val blocked = directFileAccessBlockedMessage(context.appContext, context.workspace, "git")
+            if (blocked != null) throw IllegalStateException(blocked)
+        }
+        val fs = WorkspaceFs(context.appContext, context.workspace.rootPath, treeUri = null)
         val target = if (pathArg != null) {
             fs.resolve(pathArg, allowRoot = true)
         } else {
             fs.root ?: throw IllegalArgumentException(
-                if (!context.workspace.treeUri.isNullOrBlank()) {
-                    "工作目录为空/目录不存在，当前工作区仅提供 SAF 目录 URI（${context.workspace.treeUri}），Git 工具不支持通过 SAF 访问；请使用绝对路径或更换为本地目录工作区"
+                if (safWorkspace) {
+                    "工作目录缺少本地路径，无法定位 Git 仓库；请使用 SAF 文件工具或重新选择工作区目录"
                 } else {
                     "工作目录不存在，无法定位 Git 仓库；请通过 path 传入绝对路径或修复工作区目录"
                 }

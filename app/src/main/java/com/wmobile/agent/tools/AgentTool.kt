@@ -1,5 +1,7 @@
 package com.wmobile.agent.tools
 
+import android.content.Context
+import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.domain.Workspace
 import kotlinx.serialization.json.JsonObject
@@ -13,11 +15,13 @@ data class ToolDefinition(
 data class ToolContext(
     val workspace: Workspace,
     val sessionId: String,
+    val appContext: Context? = null,
 )
 
 data class ToolResult(
     val content: String,
     val isError: Boolean = false,
+    val attachments: List<Attachment> = emptyList(),
 )
 
 interface AgentTool {

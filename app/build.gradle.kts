@@ -78,6 +78,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.squareup.okhttp3:okhttp-sse:4.12.0")
+    implementation("org.jsoup:jsoup:1.23.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.halilibo.compose-richtext:richtext-commonmark:0.20.0")
     implementation("org.eclipse.jgit:org.eclipse.jgit:6.10.0.202406032230-r")

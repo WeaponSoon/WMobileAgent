@@ -5,8 +5,13 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.wmobile.agent.data.FileBrowserRepository
 import com.wmobile.agent.data.RoomAgentRepository
+import com.wmobile.agent.data.RoomWebFetchConfigStore
+import com.wmobile.agent.data.RoomWebSearchConfigStore
 import com.wmobile.agent.data.StorageManager
+import com.wmobile.agent.network.DeepSeekWebFetchService
+import com.wmobile.agent.network.DeepSeekWebSearchService
 import com.wmobile.agent.network.DefaultModelGateway
+import com.wmobile.agent.network.HeadlessWebViewEngine
 import com.wmobile.agent.runtime.DefaultSessionManager
 import com.wmobile.agent.tools.DefaultToolExecutor
 import kotlinx.coroutines.CoroutineScope
@@ -29,7 +34,19 @@ class AgentApplication : Application() {
         val repository = RoomAgentRepository(this)
         val fileBrowser = FileBrowserRepository(this, storageManager)
         val gateway = DefaultModelGateway()
-        val toolExecutor = DefaultToolExecutor(this)
+        val searchConfigStore = RoomWebSearchConfigStore(this)
+        val webSearchService = DeepSeekWebSearchService()
+        val fetchConfigStore = RoomWebFetchConfigStore(this)
+        val webFetchService = DeepSeekWebFetchService()
+        val webViewEngine = HeadlessWebViewEngine()
+        val toolExecutor = DefaultToolExecutor(
+            this,
+            searchConfigStore,
+            webSearchService,
+            webViewEngine,
+            fetchConfigStore,
+            webFetchService,
+        )
         val sessionManager = DefaultSessionManager(
             repository,
             gateway,
@@ -37,7 +54,19 @@ class AgentApplication : Application() {
             applicationScope,
             globalDirectory = storageManager.globalDir,
         )
-        container = AppContainer(storageManager, fileBrowser, repository, gateway, sessionManager, applicationScope)
+        container = AppContainer(
+            storageManager,
+            fileBrowser,
+            repository,
+            gateway,
+            sessionManager,
+            searchConfigStore,
+            webSearchService,
+            fetchConfigStore,
+            webFetchService,
+            webViewEngine,
+            applicationScope,
+        )
         applicationScope.launch { repository.ensureDefaults() }
     }
 

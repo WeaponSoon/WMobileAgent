@@ -26,11 +26,21 @@ class MainActivity : ComponentActivity() {
                             container.storageManager,
                             container.gateway,
                             container.fileBrowser,
+                            container.searchConfigStore,
+                            container.webSearchService,
+                            container.fetchConfigStore,
+                            container.webFetchService,
                         ) as T
                     }
                 },
             )
             AgentApp(agentViewModel)
         }
+        container.webViewEngine.attach(this)
+    }
+
+    override fun onDestroy() {
+        (application as AgentApplication).container.webViewEngine.detach(this)
+        super.onDestroy()
     }
 }
