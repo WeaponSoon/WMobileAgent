@@ -1,5 +1,6 @@
 package com.wmobile.agent.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -119,6 +120,12 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
     }
 
     val inChat = selectedTab == 0 && selectedSessionId != null
+    BackHandler(enabled = inChat) {
+        viewModel.selectSession(null)
+    }
+    BackHandler(enabled = !inChat && selectedTab != 0) {
+        selectedTab = 0
+    }
     Scaffold(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         contentWindowInsets = WindowInsets.systemBars.only(

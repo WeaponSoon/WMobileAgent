@@ -43,8 +43,18 @@ android {
             version = "3.11"
             pip {
                 install("python-docx")
+                install("docxtpl")
+                install("docxcompose")
+                install("mammoth")
                 install("openpyxl")
+                install("XlsxWriter")
+                install("xlrd")
+                install("xlwt")
                 install("python-pptx")
+                install("odfpy")
+                install("pypdf")
+                install("reportlab==4.4.3")
+                install("markdown")
             }
         }
     }

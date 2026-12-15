@@ -14,7 +14,11 @@ class PythonExecTool : AgentTool {
         description = "在应用内通过 Chaquopy 执行 Python 3 脚本（进程内运行，不启动外部进程）。" +
             "脚本默认在工作区目录内执行；工作区目录为空或不存在时不切换工作目录，脚本可使用绝对路径，返回 JSON（含 ok/stdout/stderr/error）。" +
             "工作区仅通过 SAF 授权且未授予“所有文件访问权限”时，Python 无法直接访问工作区文件，会返回明确错误，请改用 SAF 文件工具。" +
-            "已安装 python-docx、openpyxl、python-pptx，可直接 import docx/openpyxl/pptx 操作 Office 文件。",
+            "内置文档库：Word 可用 python-docx（import docx）、docxtpl、docxcompose、mammoth；" +
+            "Excel 可用 openpyxl、xlsxwriter、xlrd、xlwt（xlrd/xlwt 用于旧版 XLS）；" +
+            "PowerPoint 可用 python-pptx（import pptx）；OpenDocument 可用 odfpy；" +
+            "PDF 可用 pypdf（读取、合并、拆分）和 reportlab（生成）；Markdown 可用 markdown。" +
+            "所有文档操作均在应用内执行，无需外部 Office 或命令行进程。",
         parameters = objectSchema(
             properties = mapOf(
                 "script" to stringSchema("要执行的 Python 3 脚本源码"),

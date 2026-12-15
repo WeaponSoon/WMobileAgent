@@ -1,5 +1,6 @@
 package com.wmobile.agent.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -102,6 +103,19 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     val defaultIds = remember { ProviderTemplates.defaults.map { it.id }.toSet() }
     val editingProvider = editingProviderId?.let { id ->
         providers.firstOrNull { it.id == id } ?: draftProvider?.takeIf { it.id == id }
+    }
+
+    BackHandler(
+        enabled = editingProvider != null || showWebSearchSettings || showWebFetchSettings,
+    ) {
+        when {
+            editingProvider != null -> {
+                editingProviderId = null
+                draftProvider = null
+            }
+            showWebSearchSettings -> showWebSearchSettings = false
+            showWebFetchSettings -> showWebFetchSettings = false
+        }
     }
 
     if (editingProvider != null && editingProviderId != null) {

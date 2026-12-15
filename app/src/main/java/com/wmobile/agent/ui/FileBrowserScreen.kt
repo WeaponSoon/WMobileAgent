@@ -1,5 +1,6 @@
 package com.wmobile.agent.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +85,14 @@ fun FileBrowserScreen(
         session.copySource.mode == session.mode &&
         session.copySource.workspaceId == session.workspace?.id
     val canUseThisDir = viewModel.canUseCurrentPrivateDirectory(session)
+
+    BackHandler {
+        if (canGoUp) {
+            viewModel.goUpFileBrowser()
+        } else {
+            viewModel.closeFileBrowser()
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
