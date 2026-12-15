@@ -1,6 +1,7 @@
 package com.wmobile.agent
 
 import com.wmobile.agent.data.FileBrowserRepository
+import com.wmobile.agent.data.ShareManager
 import com.wmobile.agent.data.StorageManager
 import com.wmobile.agent.domain.AgentRepository
 import com.wmobile.agent.domain.WebFetchConfigStore
@@ -14,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 
 data class AppContainer(
     val storageManager: StorageManager,
+    val shareManager: ShareManager,
     val fileBrowser: FileBrowserRepository,
     val repository: AgentRepository,
     val gateway: ModelGateway,

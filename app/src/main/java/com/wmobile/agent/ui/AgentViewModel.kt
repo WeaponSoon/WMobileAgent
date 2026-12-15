@@ -37,6 +37,8 @@ import com.wmobile.agent.runtime.SessionManager
 import com.wmobile.agent.runtime.TitleGenerationEvent
 import com.wmobile.agent.data.FileBrowserRepository
 import com.wmobile.agent.data.FileItem
+import com.wmobile.agent.data.ShareManager
+import com.wmobile.agent.data.SharedFile
 import com.wmobile.agent.data.StorageManager
 import java.io.File
 import java.io.FileNotFoundException
@@ -48,6 +50,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -76,6 +80,15 @@ data class PickedFile(
 data class PendingTextImport(
     val sessionId: String,
     val file: PickedFile,
+)
+
+data class IncomingShareState(
+    val batchId: String? = null,
+    val staging: Boolean = true,
+    val files: List<SharedFile> = emptyList(),
+    val error: String? = null,
+    val busy: Boolean = false,
+    val statusText: String? = null,
 )
 
 data class PublicPermissionRequest(
@@ -165,6 +178,7 @@ class AgentViewModel(
     private val webSearchService: WebSearchService,
     private val fetchConfigStore: WebFetchConfigStore,
     private val webFetchService: WebFetchService,
+    private val shareManager: ShareManager,
 ) : ViewModel() {
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
@@ -347,8 +361,13 @@ class AgentViewModel(
     private val _fileBrowserSession = MutableStateFlow<FileBrowserSession?>(null)
     val fileBrowserSession: StateFlow<FileBrowserSession?> = _fileBrowserSession.asStateFlow()
 
+    private val _incomingShare = MutableStateFlow<IncomingShareState?>(null)
+    val incomingShare: StateFlow<IncomingShareState?> = _incomingShare.asStateFlow()
+
     private var browserLoadJob: Job? = null
     private var browserTokenCounter = 0L
+    private var shareJob: Job? = null
+    private var shareToken = 0L
 
     private val drafts = mutableMapOf<String, ComposerDraft>()
     private val textImportQueue = ArrayDeque<PendingTextImport>()
@@ -653,6 +672,7 @@ class AgentViewModel(
         reasoningLevel: String?,
         autoGenerateTitle: Boolean = true,
         customTitle: String = "",
+        onCreated: ((Session) -> Unit)? = null,
     ) {
         viewModelScope.launch {
             try {
@@ -682,6 +702,7 @@ class AgentViewModel(
                 )
                 repository.saveSession(session)
                 selectSession(session.id)
+                onCreated?.invoke(session)
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 _errorDialog.value = "创建会话失败：${t.message ?: "未知错误"}"
@@ -797,6 +818,207 @@ class AgentViewModel(
                 .onFailure { toast("压缩上下文失败：${it.message ?: "未知错误"}") }
         }
     }
+
+    // endregion
+
+    // region Incoming share
+
+    fun handleIncomingShareIntent(intent: Intent) {
+        if (!ShareManager.isShareIntent(intent)) return
+        shareToken += 1
+        val token = shareToken
+        shareJob?.cancel()
+        val previous = _incomingShare.value
+        if (previous?.batchId != null) {
+            cleanupShareBatchAsync(previous.batchId)
+        }
+        val batchId = UUID.randomUUID().toString()
+        _incomingShare.value = IncomingShareState(
+            batchId = batchId,
+            staging = true,
+        )
+        shareJob = viewModelScope.launch {
+            try {
+                val batch = shareManager.stageShareIntent(intent, batchId)
+                if (token != shareToken) {
+                    cleanupShareBatchAsync(batchId)
+                    return@launch
+                }
+                _incomingShare.value = IncomingShareState(
+                    batchId = batchId,
+                    staging = false,
+                    files = batch.files,
+                )
+            } catch (t: Throwable) {
+                if (t is CancellationException) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { shareManager.cleanupBatch(batchId) }
+                    }
+                    throw t
+                }
+                if (token != shareToken) {
+                    cleanupShareBatchAsync(batchId)
+                    return@launch
+                }
+                _incomingShare.value = IncomingShareState(
+                    batchId = batchId,
+                    staging = false,
+                    error = "接收分享文件失败：${t.message ?: "未知错误"}",
+                )
+            }
+        }
+    }
+
+    fun cancelIncomingShare() {
+        shareToken += 1
+        shareJob?.cancel()
+        shareJob = null
+        val state = _incomingShare.value
+        _incomingShare.value = null
+        state?.batchId?.let { cleanupShareBatchAsync(it) }
+    }
+
+    fun addIncomingShareToSession(sessionId: String) {
+        val state = _incomingShare.value ?: return
+        if (state.staging || state.busy) return
+        val batchId = state.batchId ?: return
+        val files = state.files
+        if (files.isEmpty()) return
+        val token = shareToken
+        shareJob?.cancel()
+        _incomingShare.value = state.copy(
+            busy = true,
+            statusText = "正在导入附件…",
+            error = null,
+        )
+        shareJob = viewModelScope.launch {
+            try {
+                val session = repository.getSession(sessionId)
+                    ?: throw IllegalStateException("会话不存在")
+                if (session.archived) {
+                    throw IllegalStateException("会话已归档，仅供查看")
+                }
+                val workspace = repository.getWorkspace(session.workspaceId)
+                    ?: throw IllegalStateException("会话所属工作区不存在")
+                val imported = mutableListOf<Attachment>()
+                files.forEachIndexed { index, file ->
+                    ensureActive()
+                    val current = _incomingShare.value
+                    if (token == shareToken && current?.batchId == batchId) {
+                        _incomingShare.value = current.copy(
+                            statusText = "正在导入 ${index + 1}/${files.size}：${file.originalName}",
+                        )
+                    }
+                    val kind = when (classifySharedFile(file)) {
+                        FileCategory.IMAGE -> AttachmentKind.IMAGE
+                        FileCategory.TEXT -> AttachmentKind.TEXT_PATH
+                        FileCategory.OTHER -> AttachmentKind.OTHER_PATH
+                    }
+                    val attachment = withContext(Dispatchers.IO) {
+                        storageManager.importAttachment(
+                            uri = Uri.fromFile(file.stagedFile),
+                            displayName = file.originalName,
+                            mimeType = file.mimeType,
+                            workspace = workspace,
+                            kind = kind,
+                        )
+                    }
+                    imported.add(attachment)
+                }
+                if (token != shareToken) {
+                    cleanupShareBatchAsync(batchId)
+                    return@launch
+                }
+                imported.forEach { addAttachmentToSession(sessionId, it) }
+                selectSession(sessionId)
+                _incomingShare.value = null
+                cleanupShareBatchAsync(batchId)
+                toast("已向会话添加 ${imported.size} 个附件")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val current = _incomingShare.value
+                if (token == shareToken && current?.batchId == batchId) {
+                    _incomingShare.value = current.copy(
+                        busy = false,
+                        statusText = null,
+                        error = "添加附件失败：${t.message ?: "未知错误"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveIncomingShareToWorkspace(workspaceId: String) {
+        val state = _incomingShare.value ?: return
+        if (state.staging || state.busy) return
+        val batchId = state.batchId ?: return
+        val files = state.files
+        if (files.isEmpty()) return
+        val token = shareToken
+        shareJob?.cancel()
+        _incomingShare.value = state.copy(
+            busy = true,
+            statusText = "正在保存文件…",
+            error = null,
+        )
+        shareJob = viewModelScope.launch {
+            try {
+                val workspace = repository.getWorkspace(workspaceId)
+                    ?: throw IllegalStateException("工作区不存在")
+                val savedPaths = mutableListOf<String>()
+                files.forEachIndexed { index, file ->
+                    ensureActive()
+                    val current = _incomingShare.value
+                    if (token == shareToken && current?.batchId == batchId) {
+                        _incomingShare.value = current.copy(
+                            statusText = "正在保存 ${index + 1}/${files.size}：${file.originalName}",
+                        )
+                    }
+                    val saved = withContext(Dispatchers.IO) {
+                        storageManager.saveSharedFileToWorkspace(
+                            sourceFile = file.stagedFile,
+                            displayName = file.originalName,
+                            mimeType = file.mimeType,
+                            workspace = workspace,
+                        )
+                    }
+                    savedPaths.add(saved.path)
+                }
+                if (token != shareToken) {
+                    cleanupShareBatchAsync(batchId)
+                    return@launch
+                }
+                _incomingShare.value = null
+                cleanupShareBatchAsync(batchId)
+                val message = if (savedPaths.size == 1) {
+                    "已保存到：${savedPaths.first()}"
+                } else {
+                    "已保存 ${savedPaths.size} 个文件：\n" + savedPaths.joinToString("\n")
+                }
+                toast(message)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val current = _incomingShare.value
+                if (token == shareToken && current?.batchId == batchId) {
+                    _incomingShare.value = current.copy(
+                        busy = false,
+                        statusText = null,
+                        error = "保存到工作区失败：${t.message ?: "未知错误"}",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun cleanupShareBatchAsync(batchId: String) {
+        if (batchId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { shareManager.cleanupBatch(batchId) }
+        }
+    }
+
+    private fun classifySharedFile(file: SharedFile): FileCategory =
+        classifyFile(file.originalName, file.mimeType)
 
     // endregion
 
@@ -942,9 +1164,12 @@ class AgentViewModel(
         }
     }
 
-    private fun classifyFile(file: PickedFile): FileCategory {
-        val mime = file.mimeType.lowercase()
-        val extension = file.displayName.substringAfterLast('.', "").lowercase()
+    private fun classifyFile(file: PickedFile): FileCategory =
+        classifyFile(file.displayName, file.mimeType)
+
+    private fun classifyFile(displayName: String, mimeType: String): FileCategory {
+        val mime = mimeType.lowercase()
+        val extension = displayName.substringAfterLast('.', "").lowercase()
         val imageExtensions = setOf(
             "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "avif",
         )

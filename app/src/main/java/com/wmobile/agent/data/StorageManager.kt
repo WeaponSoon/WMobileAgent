@@ -10,6 +10,8 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.webkit.MimeTypeMap
+import androidx.documentfile.provider.DocumentFile
 import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
 import com.wmobile.agent.domain.Workspace
@@ -17,7 +19,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
+import java.util.Locale
 import java.util.UUID
 
 class StorageManager(context: Context) {
@@ -197,13 +203,29 @@ class StorageManager(context: Context) {
         val resolvedMime = mimeType?.takeIf { it.isNotBlank() }
             ?: appContext.contentResolver.getType(uri)
             ?: defaultMimeType(kind)
-        val attachmentsDir = File(File(workspace.rootPath), ".agent/attachments")
+        if (!workspace.treeUri.isNullOrBlank()) {
+            return@withContext importAttachmentToSaf(
+                uri = uri,
+                resolvedName = resolvedName,
+                safeName = safeName,
+                resolvedMime = resolvedMime,
+                workspace = workspace,
+                kind = kind,
+            )
+        }
+        if (workspace.rootPath.isBlank()) {
+            throw IllegalStateException("工作区未配置本地路径或目录授权，无法保存附件")
+        }
+        val workspaceRoot = File(workspace.rootPath).canonicalFile
+        if (isWithin(workspaceRoot, globalDir.canonicalFile)) {
+            throw SecurityException("禁止访问全局数据目录")
+        }
+        val attachmentsDir = File(workspaceRoot, ".agent/attachments")
         ensureDirectory(attachmentsDir)
         val dest = File(attachmentsDir, "${UUID.randomUUID()}-$safeName")
         var textContent: String? = null
         try {
-            val input = appContext.contentResolver.openInputStream(uri)
-                ?: throw IllegalStateException("无法读取所选文件: $resolvedName")
+            val input = openSourceStream(uri, resolvedName)
             input.use { stream ->
                 if (kind == AttachmentKind.TEXT_CONTENT) {
                     val bytes = readTextBytesLimited(stream, resolvedName)
@@ -224,6 +246,211 @@ class StorageManager(context: Context) {
             kind = kind,
             textContent = textContent,
         )
+    }
+
+    private fun importAttachmentToSaf(
+        uri: Uri,
+        resolvedName: String,
+        safeName: String,
+        resolvedMime: String,
+        workspace: Workspace,
+        kind: AttachmentKind,
+    ): Attachment {
+        val treeUriString = workspace.treeUri?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("工作区未配置目录授权 (treeUri)")
+        val treeUri = Uri.parse(treeUriString)
+        val root = DocumentFile.fromTreeUri(appContext, treeUri)
+            ?: throw IllegalStateException("无法访问工作区目录授权")
+        if (!root.isDirectory) {
+            throw IllegalStateException("工作区目录授权无效")
+        }
+        val agentDir = root.findFile(".agent") ?: root.createDirectory(".agent")
+            ?: throw IOException("无法创建 .agent 目录")
+        if (!agentDir.isDirectory) {
+            throw IllegalStateException(".agent 路径不是目录")
+        }
+        val attachmentsDir = agentDir.findFile("attachments")
+            ?: agentDir.createDirectory("attachments")
+            ?: throw IOException("无法创建附件目录")
+        if (!attachmentsDir.isDirectory) {
+            throw IllegalStateException("附件路径不是目录")
+        }
+        val destName = "${UUID.randomUUID()}-$safeName"
+        val doc = attachmentsDir.createFile(resolvedMime, destName)
+            ?: throw IOException("无法创建附件文件: $safeName")
+        var textContent: String? = null
+        try {
+            val input = openSourceStream(uri, resolvedName)
+            input.use { stream ->
+                val output = appContext.contentResolver.openOutputStream(doc.uri, "w")
+                    ?: throw IOException("无法写入附件文件: $safeName")
+                output.use { out ->
+                    if (kind == AttachmentKind.TEXT_CONTENT) {
+                        val bytes = readTextBytesLimited(stream, resolvedName)
+                        out.write(bytes)
+                        out.flush()
+                        textContent = String(bytes, Charsets.UTF_8)
+                    } else {
+                        copyStreamToOutput(stream, out)
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            runCatching { doc.delete() }
+            throw e
+        }
+        val attachmentPath = if (kind == AttachmentKind.IMAGE) {
+            cacheSafImage(uri, safeName).absolutePath
+        } else {
+            doc.uri.toString()
+        }
+        return Attachment(
+            displayName = resolvedName,
+            path = attachmentPath,
+            mimeType = resolvedMime,
+            kind = kind,
+            textContent = textContent,
+        )
+    }
+
+    private fun cacheSafImage(uri: Uri, safeName: String): File {
+        val dir = File(appContext.cacheDir, "attachments")
+        if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) {
+            throw IOException("无法创建图片附件缓存目录")
+        }
+        val dest = File(dir, "${UUID.randomUUID()}-$safeName")
+        try {
+            openSourceStream(uri, displayName = safeName).use { input ->
+                copyStreamToFile(input, dest)
+            }
+        } catch (e: Throwable) {
+            dest.delete()
+            throw e
+        }
+        return dest
+    }
+
+    suspend fun saveSharedFileToWorkspace(
+        sourceFile: File,
+        displayName: String,
+        mimeType: String?,
+        workspace: Workspace,
+    ): SavedWorkspaceFile = withContext(Dispatchers.IO) {
+        if (!sourceFile.isFile) {
+            throw FileNotFoundException("暂存文件不存在: $displayName")
+        }
+        val safeName = sanitizeFileName(displayName).ifEmpty { "shared_file" }
+        if (!workspace.treeUri.isNullOrBlank()) {
+            return@withContext saveFileToSafRoot(sourceFile, safeName, mimeType, workspace)
+        }
+        if (workspace.rootPath.isBlank()) {
+            throw IllegalStateException("工作区未配置本地路径或目录授权")
+        }
+        val root = File(workspace.rootPath).canonicalFile
+        if (isWithin(root, globalDir.canonicalFile)) {
+            throw SecurityException("禁止写入全局数据目录")
+        }
+        ensureDirectory(root)
+        val targetName = uniqueFileName(root, safeName)
+        val target = File(root, targetName)
+        try {
+            sourceFile.inputStream().use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+        } catch (e: Throwable) {
+            target.delete()
+            throw e
+        }
+        SavedWorkspaceFile(
+            name = target.name,
+            path = target.absolutePath,
+        )
+    }
+
+    private fun saveFileToSafRoot(
+        sourceFile: File,
+        safeName: String,
+        mimeType: String?,
+        workspace: Workspace,
+    ): SavedWorkspaceFile {
+        val treeUriString = workspace.treeUri?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("工作区未配置目录授权 (treeUri)")
+        val treeUri = Uri.parse(treeUriString)
+        val root = DocumentFile.fromTreeUri(appContext, treeUri)
+            ?: throw IllegalStateException("无法访问工作区目录授权")
+        if (!root.isDirectory) {
+            throw IllegalStateException("工作区目录授权无效")
+        }
+        val targetName = uniqueSafFileName(root, safeName)
+        val resolvedMime = mimeType?.takeIf { it.isNotBlank() }
+            ?: mimeTypeForName(targetName)
+            ?: "application/octet-stream"
+        val doc = root.createFile(resolvedMime, targetName)
+            ?: throw IOException("无法在工作区创建文件: $targetName")
+        try {
+            sourceFile.inputStream().use { input ->
+                val output = appContext.contentResolver.openOutputStream(doc.uri, "w")
+                    ?: throw IOException("无法写入文件: $targetName")
+                output.use { out -> input.copyTo(out) }
+            }
+        } catch (e: Throwable) {
+            runCatching { doc.delete() }
+            throw e
+        }
+        val actualName = doc.name ?: targetName
+        val displayPath = if (workspace.rootPath.isNotBlank()) {
+            File(workspace.rootPath, actualName).absolutePath
+        } else {
+            doc.uri.toString()
+        }
+        return SavedWorkspaceFile(
+            name = actualName,
+            path = displayPath,
+        )
+    }
+
+    private fun openSourceStream(uri: Uri, displayName: String): InputStream {
+        return appContext.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("无法读取文件: $displayName")
+    }
+
+    private fun isWithin(file: File, root: File): Boolean {
+        val path = file.path
+        val rootPath = root.path
+        return path == rootPath || path.startsWith(rootPath + File.separator)
+    }
+
+    private fun uniqueFileName(dir: File, desiredName: String): String {
+        if (!File(dir, desiredName).exists()) return desiredName
+        val dot = desiredName.lastIndexOf('.')
+        val base = if (dot > 0) desiredName.substring(0, dot) else desiredName
+        val ext = if (dot > 0) desiredName.substring(dot) else ""
+        var index = 1
+        while (true) {
+            val candidate = "$base ($index)$ext"
+            if (!File(dir, candidate).exists()) return candidate
+            index += 1
+        }
+    }
+
+    private fun uniqueSafFileName(dir: DocumentFile, desiredName: String): String {
+        if (dir.findFile(desiredName) == null) return desiredName
+        val dot = desiredName.lastIndexOf('.')
+        val base = if (dot > 0) desiredName.substring(0, dot) else desiredName
+        val ext = if (dot > 0) desiredName.substring(dot) else ""
+        var index = 1
+        while (true) {
+            val candidate = "$base ($index)$ext"
+            if (dir.findFile(candidate) == null) return candidate
+            index += 1
+        }
+    }
+
+    private fun mimeTypeForName(name: String): String? {
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0 || dot == name.length - 1) return null
+        val extension = name.substring(dot + 1).lowercase(Locale.ROOT)
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
     }
 
     private fun resolveDisplayName(uri: Uri): String? {
@@ -265,14 +492,18 @@ class StorageManager(context: Context) {
 
     private fun copyStreamToFile(stream: InputStream, dest: File) {
         dest.outputStream().use { output ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            while (true) {
-                val read = stream.read(buffer)
-                if (read < 0) break
-                output.write(buffer, 0, read)
-            }
-            output.flush()
+            copyStreamToOutput(stream, output)
         }
+    }
+
+    private fun copyStreamToOutput(stream: InputStream, output: OutputStream) {
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val read = stream.read(buffer)
+            if (read < 0) break
+            output.write(buffer, 0, read)
+        }
+        output.flush()
     }
 
     private fun defaultMimeType(kind: AttachmentKind): String {
@@ -307,3 +538,8 @@ class StorageManager(context: Context) {
         const val MAX_TEXT_BYTES = 1024 * 1024
     }
 }
+
+data class SavedWorkspaceFile(
+    val name: String,
+    val path: String,
+)

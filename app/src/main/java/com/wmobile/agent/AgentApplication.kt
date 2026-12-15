@@ -7,6 +7,7 @@ import com.wmobile.agent.data.FileBrowserRepository
 import com.wmobile.agent.data.RoomAgentRepository
 import com.wmobile.agent.data.RoomWebFetchConfigStore
 import com.wmobile.agent.data.RoomWebSearchConfigStore
+import com.wmobile.agent.data.ShareManager
 import com.wmobile.agent.data.StorageManager
 import com.wmobile.agent.network.DeepSeekWebFetchService
 import com.wmobile.agent.network.DeepSeekWebSearchService
@@ -31,6 +32,7 @@ class AgentApplication : Application() {
         }
         val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val storageManager = StorageManager(this)
+        val shareManager = ShareManager(this)
         val repository = RoomAgentRepository(this)
         val fileBrowser = FileBrowserRepository(this, storageManager)
         val gateway = DefaultModelGateway()
@@ -56,6 +58,7 @@ class AgentApplication : Application() {
         )
         container = AppContainer(
             storageManager,
+            shareManager,
             fileBrowser,
             repository,
             gateway,

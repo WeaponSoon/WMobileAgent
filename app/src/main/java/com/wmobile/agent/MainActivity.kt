@@ -1,46 +1,82 @@
 package com.wmobile.agent
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
+import com.wmobile.agent.data.ShareManager
 import com.wmobile.agent.ui.AgentApp
 import com.wmobile.agent.ui.AgentViewModel
 
 class MainActivity : ComponentActivity() {
+    private val container
+        get() = (application as AgentApplication).container
+
+    private val agentViewModel: AgentViewModel by viewModels {
+        AgentViewModelFactory((application as AgentApplication).container)
+    }
+
+    private var shareIntentConsumed = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val container = (application as AgentApplication).container
+        shareIntentConsumed = savedInstanceState?.getBoolean(KEY_SHARE_INTENT_CONSUMED, false) ?: false
+        if (!shareIntentConsumed) {
+            val startIntent = intent
+            if (startIntent != null && ShareManager.isShareIntent(startIntent)) {
+                shareIntentConsumed = true
+                agentViewModel.handleIncomingShareIntent(startIntent)
+            }
+        }
         setContent {
-            val agentViewModel: AgentViewModel = viewModel(
-                factory = object : ViewModelProvider.Factory {
-                    @Suppress("UNCHECKED_CAST")
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                        return AgentViewModel(
-                            container.repository,
-                            container.sessionManager,
-                            container.storageManager,
-                            container.gateway,
-                            container.fileBrowser,
-                            container.searchConfigStore,
-                            container.webSearchService,
-                            container.fetchConfigStore,
-                            container.webFetchService,
-                        ) as T
-                    }
-                },
-            )
             AgentApp(agentViewModel)
         }
         container.webViewEngine.attach(this)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (ShareManager.isShareIntent(intent)) {
+            shareIntentConsumed = true
+            agentViewModel.handleIncomingShareIntent(intent)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_SHARE_INTENT_CONSUMED, shareIntentConsumed)
+    }
+
     override fun onDestroy() {
-        (application as AgentApplication).container.webViewEngine.detach(this)
+        container.webViewEngine.detach(this)
         super.onDestroy()
+    }
+
+    private companion object {
+        const val KEY_SHARE_INTENT_CONSUMED = "share_intent_consumed"
+    }
+}
+
+private class AgentViewModelFactory(private val container: AppContainer) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        return AgentViewModel(
+            container.repository,
+            container.sessionManager,
+            container.storageManager,
+            container.gateway,
+            container.fileBrowser,
+            container.searchConfigStore,
+            container.webSearchService,
+            container.fetchConfigStore,
+            container.webFetchService,
+            container.shareManager,
+        ) as T
     }
 }

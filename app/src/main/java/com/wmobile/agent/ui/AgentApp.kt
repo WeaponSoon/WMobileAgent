@@ -58,6 +58,7 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
     val errorDialog by viewModel.errorDialog.collectAsStateWithLifecycle()
     val publicPermissionRequest by viewModel.publicPermissionRequest.collectAsStateWithLifecycle()
     val selectedSessionId by viewModel.selectedSessionId.collectAsStateWithLifecycle()
+    val incomingShare by viewModel.incomingShare.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
@@ -119,11 +120,15 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
         )
     }
 
-    val inChat = selectedTab == 0 && selectedSessionId != null
-    BackHandler(enabled = inChat) {
+    val showingShare = incomingShare != null
+    BackHandler(enabled = showingShare) {
+        viewModel.cancelIncomingShare()
+    }
+    val inChat = !showingShare && selectedTab == 0 && selectedSessionId != null
+    BackHandler(enabled = !showingShare && inChat) {
         viewModel.selectSession(null)
     }
-    BackHandler(enabled = !inChat && selectedTab != 0) {
+    BackHandler(enabled = !showingShare && !inChat && selectedTab != 0) {
         selectedTab = 0
     }
     Scaffold(
@@ -132,7 +137,7 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
             WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
         ),
         bottomBar = {
-            if (!inChat) {
+            if (!showingShare && !inChat) {
                 NavigationBar {
                     NavigationBarItem(
                         selected = selectedTab == 0,
@@ -161,10 +166,14 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when (selectedTab) {
-                0 -> SessionScreen(viewModel = viewModel)
-                1 -> WorkspaceScreen(viewModel = viewModel)
-                2 -> ProviderScreen(viewModel = viewModel)
+            if (showingShare) {
+                ShareReceiveScreen(viewModel = viewModel)
+            } else {
+                when (selectedTab) {
+                    0 -> SessionScreen(viewModel = viewModel)
+                    1 -> WorkspaceScreen(viewModel = viewModel)
+                    2 -> ProviderScreen(viewModel = viewModel)
+                }
             }
         }
     }

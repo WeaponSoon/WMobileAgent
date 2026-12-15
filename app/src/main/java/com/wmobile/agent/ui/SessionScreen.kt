@@ -362,7 +362,7 @@ private fun SessionCard(
 }
 
 @Composable
-private fun CreateSessionDialog(
+fun CreateSessionDialog(
     workspaces: List<com.wmobile.agent.domain.Workspace>,
     models: List<ModelConfig>,
     providers: List<ProviderConfig>,
