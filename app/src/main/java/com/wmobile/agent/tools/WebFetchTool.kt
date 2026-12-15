@@ -94,7 +94,11 @@ class WebFetchTool(
 ) : AgentTool {
     override val definition: ToolDefinition = ToolDefinition(
         name = "web_fetch",
-        description = "获取指定 http/https 网页内容。provider 选择获取方式：" +
+        description = "获取指定 http/https 网页内容。选择供应商前可用 web_provider_status 查询配置状态。" +
+            "如果 DeepSeek 已正确配置且任务只需要静态网页正文或 Markdown，应优先使用 provider=deepseek；" +
+            "供应商未配置、已禁用或调用失败时，应对同一任务改用 provider=local 回退；" +
+            "需要原始 HTML、JavaScript 渲染、截图或供应商无法满足的其他要求时，也使用 provider=local。" +
+            "provider 选择获取方式：" +
             "local（默认）在本机直接请求或渲染网页，支持 static/render/screenshot 与 text/html；" +
             "deepseek 使用“设置→网页获取”中配置的 DeepSeek Fetch API 静态获取网页并返回 Markdown，" +
             "仅支持 mode=static 和 content=text，不支持 render、screenshot 或 content=html，" +

@@ -27,6 +27,7 @@ internal fun defaultAgentTools(
     ListFilesTool(),
     PythonExecTool(),
     GitTool(),
+    WebProviderStatusTool(fetchConfigStore, searchConfigStore),
     WebSearchTool(searchConfigStore, webSearchService),
     WebFetchTool(webViewEngine, fetchConfigStore, webFetchService),
 )

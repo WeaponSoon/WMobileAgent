@@ -18,7 +18,7 @@ class WebSearchTool(
     override val definition: ToolDefinition = ToolDefinition(
         name = "web_search",
         description = "使用 DeepSeek 网页搜索 API 搜索互联网内容，返回标题、URL、摘要、站点、日期和分数。" +
-            "需要在“设置→网页搜索”中配置并启用 DeepSeek API Key。",
+            "需要在“设置→网页搜索”中配置并启用 DeepSeek API Key；可用 web_provider_status 查询当前配置是否可用。",
         parameters = objectSchema(
             properties = mapOf(
                 "query" to stringSchema("搜索关键词，长度 1～128 个 Unicode 字符，不能为空白"),
