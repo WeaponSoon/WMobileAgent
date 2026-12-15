@@ -32,6 +32,14 @@ data class SessionEntity(
     val instructionHashesJson: String = "{}",
     @ColumnInfo(defaultValue = "0")
     val archived: Boolean = false,
+    @ColumnInfo(defaultValue = "1")
+    val autoGenerateTitle: Boolean = true,
+    @ColumnInfo(defaultValue = "1")
+    val autoTitleUsed: Boolean = false,
+    @ColumnInfo(defaultValue = "1")
+    val titleCustomized: Boolean = false,
+    @ColumnInfo(defaultValue = "1")
+    val titleLocked: Boolean = false,
     val createdAt: Long,
     val updatedAt: Long,
 )

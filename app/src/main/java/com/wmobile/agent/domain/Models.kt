@@ -52,6 +52,10 @@ data class Session(
     val contextStartMessageId: Long? = null,
     val instructionHashesJson: String = "{}",
     val archived: Boolean = false,
+    val autoGenerateTitle: Boolean = true,
+    val autoTitleUsed: Boolean = false,
+    val titleCustomized: Boolean = false,
+    val titleLocked: Boolean = false,
     val createdAt: Long,
     val updatedAt: Long,
 )

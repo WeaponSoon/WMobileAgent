@@ -30,8 +30,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -57,6 +60,15 @@ class DefaultSessionManager(
     private val sessionMutexes = mutableMapOf<String, Mutex>()
     private val sessionJobs = mutableMapOf<String, MutableList<Job>>()
     private val activeStreams = mutableMapOf<Long, AssistantStream>()
+    private val titleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val titleLock = Any()
+    private val titleInFlight = mutableSetOf<String>()
+    private val _titleGenerationSessionIds = MutableStateFlow<Set<String>>(emptySet())
+    override val titleGenerationSessionIds: StateFlow<Set<String>> =
+        _titleGenerationSessionIds.asStateFlow()
+    private val _titleGenerationEvents = MutableSharedFlow<TitleGenerationEvent>(extraBufferCapacity = 16)
+    override val titleGenerationEvents: SharedFlow<TitleGenerationEvent> =
+        _titleGenerationEvents.asSharedFlow()
     private val _activeSessionIds = MutableStateFlow<Set<String>>(emptySet())
     override val activeSessionIds: StateFlow<Set<String>> = _activeSessionIds.asStateFlow()
 
@@ -300,6 +312,7 @@ class DefaultSessionManager(
                 }
 
                 if (toolCalls.isEmpty()) {
+                    scheduleAutoTitleGeneration(sessionId)
                     activeSession = maybeAutoCompress(sessionId, activeSession, model, provider)
                     break
                 }
@@ -372,6 +385,236 @@ class DefaultSessionManager(
             }
         }
     }
+
+    override fun generateTitle(sessionId: String): Job = titleScope.launch {
+        var claimed = false
+        try {
+            val initial = repository.getSession(sessionId) ?: return@launch
+            if (initial.archived) return@launch
+            if (isTitleGenerating(sessionId)) return@launch
+            val source = loadTitleSource(sessionId)
+            if (source == null) {
+                _titleGenerationEvents.tryEmit(TitleGenerationEvent.NoContent(sessionId))
+                return@launch
+            }
+            if (!acquireTitleGeneration(sessionId)) return@launch
+            claimed = true
+            val session = consumeAutoTitleOpportunity(sessionId, checkAutoEligibility = false)
+                ?: return@launch
+            val title = requestGeneratedTitle(session, source)
+            if (title == null) {
+                _titleGenerationEvents.tryEmit(
+                    TitleGenerationEvent.Failed(sessionId, "模型未返回有效标题"),
+                )
+                return@launch
+            }
+            saveGeneratedTitle(sessionId, title)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            _titleGenerationEvents.tryEmit(
+                TitleGenerationEvent.Failed(sessionId, friendlyError(t)),
+            )
+        } finally {
+            if (claimed) releaseTitleGeneration(sessionId)
+        }
+    }
+
+    private fun scheduleAutoTitleGeneration(sessionId: String) {
+        titleScope.launch {
+            var claimed = false
+            try {
+                val initial = repository.getSession(sessionId) ?: return@launch
+                if (!canAutoGenerateTitle(initial)) return@launch
+                if (!acquireTitleGeneration(sessionId)) return@launch
+                claimed = true
+                val session = consumeAutoTitleOpportunity(sessionId, checkAutoEligibility = true)
+                    ?: return@launch
+                val source = loadTitleSource(sessionId) ?: return@launch
+                val title = requestGeneratedTitle(session, source) ?: return@launch
+                saveGeneratedTitle(sessionId, title)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            } finally {
+                if (claimed) releaseTitleGeneration(sessionId)
+            }
+        }
+    }
+
+    private fun canAutoGenerateTitle(session: Session): Boolean =
+        !session.archived &&
+            session.autoGenerateTitle &&
+            !session.autoTitleUsed &&
+            !session.titleCustomized &&
+            !session.titleLocked
+
+    private fun isTitleGenerating(sessionId: String): Boolean =
+        sessionId in _titleGenerationSessionIds.value
+
+    private fun acquireTitleGeneration(sessionId: String): Boolean = synchronized(titleLock) {
+        if (!titleInFlight.add(sessionId)) {
+            false
+        } else {
+            _titleGenerationSessionIds.value = titleInFlight.toSet()
+            true
+        }
+    }
+
+    private fun releaseTitleGeneration(sessionId: String) {
+        synchronized(titleLock) {
+            if (titleInFlight.remove(sessionId)) {
+                _titleGenerationSessionIds.value = titleInFlight.toSet()
+            }
+        }
+    }
+
+    private suspend fun consumeAutoTitleOpportunity(
+        sessionId: String,
+        checkAutoEligibility: Boolean,
+    ): Session? = withContext(NonCancellable) {
+        val latest = repository.getSession(sessionId) ?: return@withContext null
+        if (latest.archived) return@withContext null
+        if (checkAutoEligibility && !canAutoGenerateTitle(latest)) return@withContext null
+        if (!latest.autoTitleUsed) {
+            repository.saveSession(latest.copy(autoTitleUsed = true))
+        }
+        latest.copy(autoTitleUsed = true)
+    }
+
+    private suspend fun saveGeneratedTitle(sessionId: String, title: String): Boolean =
+        withContext(NonCancellable) {
+            val latest = repository.getSession(sessionId) ?: return@withContext false
+            if (latest.archived) return@withContext false
+            repository.saveSession(latest.copy(title = title, titleLocked = true))
+            true
+        }
+
+    private suspend fun requestGeneratedTitle(
+        session: Session,
+        source: TitleSource,
+    ): String? {
+        val model = repository.getModel(session.modelId)
+            ?: throw IllegalStateException("未找到模型配置（${session.modelId}）")
+        val provider = repository.getProvider(model.providerId)
+            ?: throw IllegalStateException("未找到供应商配置（${model.providerId}）")
+        val request = listOf(
+            ApiMessage(role = MessageRole.SYSTEM, content = TITLE_SYSTEM_PROMPT),
+            ApiMessage(
+                role = MessageRole.USER,
+                content = buildString {
+                    append("用户：")
+                    append(source.userText.ifBlank { "（无文本）" })
+                    if (source.assistantText.isNotBlank()) {
+                        append("\n\n助手：")
+                        append(source.assistantText)
+                    }
+                    append("\n\n请只输出会话标题。")
+                },
+            ),
+        )
+        val titleModel = model.copy(
+            maxOutputTokens = model.maxOutputTokens
+                .coerceAtMost(TITLE_MAX_OUTPUT_TOKENS)
+                .coerceAtLeast(1),
+        )
+        val titleBuilder = StringBuilder()
+        gateway.streamChat(
+            provider = provider,
+            model = titleModel,
+            messages = request,
+            tools = emptyList(),
+            sessionId = session.id,
+            reasoningLevel = null,
+        ).collect { event ->
+            if (event is ChatEvent.TextDelta) {
+                titleBuilder.append(event.text)
+            }
+        }
+        return sanitizeGeneratedTitle(titleBuilder.toString()).ifEmpty { null }
+    }
+
+    private suspend fun loadTitleSource(sessionId: String): TitleSource? {
+        val messages = repository.getMessages(sessionId)
+        val userMessage = messages.firstOrNull { message ->
+            message.role == MessageRole.USER &&
+                message.status == MessageStatus.COMPLETE &&
+                !message.content.trimStart().startsWith("<system-reminder>")
+        }
+        val assistantMessage = messages.firstOrNull { message ->
+            message.role == MessageRole.ASSISTANT &&
+                message.status == MessageStatus.COMPLETE &&
+                message.content.isNotBlank() &&
+                message.toolCalls.isEmpty()
+        } ?: messages.firstOrNull { message ->
+            message.role == MessageRole.ASSISTANT &&
+                message.status == MessageStatus.COMPLETE &&
+                message.content.isNotBlank()
+        }
+        val userText = userMessage?.let { buildTitleUserText(it) }.orEmpty()
+        val assistantText = assistantMessage?.content
+            ?.trim()
+            ?.let { truncateUnicode(it, MAX_TITLE_SOURCE_CHARS) }
+            .orEmpty()
+        if (userText.isBlank() && assistantText.isBlank()) return null
+        return TitleSource(userText = userText, assistantText = assistantText)
+    }
+
+    private fun buildTitleUserText(message: Message): String {
+        val builder = StringBuilder()
+        val content = message.content.trim()
+        if (content.isNotEmpty()) {
+            builder.append(content)
+        }
+        message.attachments.forEach { attachment ->
+            val text = attachment.textContent?.trim().orEmpty()
+            val part = text.ifEmpty {
+                val name = attachment.displayName.trim().ifEmpty {
+                    attachment.path.substringAfterLast('/').trim()
+                }
+                if (name.isEmpty()) "" else "附件：$name"
+            }
+            if (part.isNotEmpty()) {
+                if (builder.isNotEmpty()) builder.append('\n')
+                builder.append(part)
+            }
+        }
+        return truncateUnicode(builder.toString(), MAX_TITLE_SOURCE_CHARS)
+    }
+
+    private fun sanitizeGeneratedTitle(raw: String): String {
+        val normalized = raw.replace(Regex("```[A-Za-z0-9_+-]*"), "\n")
+        var text = normalized.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() }
+            ?: return ""
+        text = text.replace(Regex("[`*_~]+"), " ")
+        text = text.replace(Regex("^\\s*#+\\s*"), "")
+        val prefixRegex = Regex("^(会话标题|对话标题|标题|title)\\s*[:：]\\s*", RegexOption.IGNORE_CASE)
+        var previous: String
+        do {
+            previous = text
+            text = prefixRegex.replace(text, "").trim()
+            text = text.trim(
+                '"', '\'', '`', '“', '”', '‘', '’', '「', '」', '『', '』', '《', '》', ' ',
+            )
+            text = text.replace(Regex("^\\s*#+\\s*"), "")
+        } while (text != previous && text.isNotEmpty())
+        text = text.replace(Regex("\\s+"), " ").trim()
+        return truncateUnicode(text, MAX_TITLE_LENGTH).trim()
+    }
+
+    private fun truncateUnicode(text: String, maxCodePoints: Int): String {
+        if (text.isEmpty() || maxCodePoints <= 0) return ""
+        val count = text.codePointCount(0, text.length)
+        if (count <= maxCodePoints) return text
+        return text.substring(0, text.offsetByCodePoints(0, maxCodePoints))
+    }
+
+    private data class TitleSource(
+        val userText: String,
+        val assistantText: String,
+    )
 
     private suspend fun recoverInterruptedToolCalls(sessionId: String) {
         withContext(NonCancellable) {
@@ -1009,12 +1252,20 @@ class DefaultSessionManager(
         private const val FLUSH_INTERVAL_MS = 50L
         private const val FLUSH_CHAR_THRESHOLD = 256
         private const val INSTRUCTION_FILE_NAME = "AGENTS.md"
+        private const val TITLE_MAX_OUTPUT_TOKENS = 1024
+        private const val MAX_TITLE_SOURCE_CHARS = 4000
+        private const val MAX_TITLE_LENGTH = 40
         private val HEX_CHARS = "0123456789abcdef".toCharArray()
         private val instructionJson = Json {
             encodeDefaults = true
             ignoreUnknownKeys = true
         }
         private val instructionHashSerializer = MapSerializer(String.serializer(), String.serializer())
+
+        private const val TITLE_SYSTEM_PROMPT =
+            "你负责为对话生成简短标题。请根据对话内容提炼主题，输出一个简洁、准确的标题。" +
+                "使用与用户消息相同的语言；只输出标题本身，不要包含引号、Markdown、编号、解释或换行，" +
+                "最多 40 个字符。"
 
         private const val SUMMARY_SYSTEM_PROMPT =
             "你负责压缩对话上下文。请基于给出的全部有效上下文生成一份新的工作摘要，必须保留：\n" +

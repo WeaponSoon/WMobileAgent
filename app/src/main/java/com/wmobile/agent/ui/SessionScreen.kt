@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -198,8 +199,15 @@ fun SessionScreen(viewModel: AgentViewModel) {
             models = models,
             providers = providers,
             onDismiss = { showCreateDialog = false },
-            onCreate = { workspaceId, modelId, threshold, reasoningLevel ->
-                viewModel.createSession(workspaceId, modelId, threshold, reasoningLevel)
+            onCreate = { workspaceId, modelId, threshold, reasoningLevel, autoGenerateTitle, customTitle ->
+                viewModel.createSession(
+                    workspaceId,
+                    modelId,
+                    threshold,
+                    reasoningLevel,
+                    autoGenerateTitle,
+                    customTitle,
+                )
                 showCreateDialog = false
             },
         )
@@ -359,12 +367,21 @@ private fun CreateSessionDialog(
     models: List<ModelConfig>,
     providers: List<ProviderConfig>,
     onDismiss: () -> Unit,
-    onCreate: (workspaceId: String, modelId: String, threshold: Float, reasoningLevel: String?) -> Unit,
+    onCreate: (
+        workspaceId: String,
+        modelId: String,
+        threshold: Float,
+        reasoningLevel: String?,
+        autoGenerateTitle: Boolean,
+        customTitle: String,
+    ) -> Unit,
 ) {
     var workspaceId by rememberSaveable { mutableStateOf(workspaces.firstOrNull()?.id ?: "") }
     var modelId by rememberSaveable { mutableStateOf(models.firstOrNull()?.id ?: "") }
     var threshold by rememberSaveable { mutableFloatStateOf(0.8f) }
     var reasoningChoice by rememberSaveable { mutableStateOf("") }
+    var autoGenerateTitle by rememberSaveable { mutableStateOf(true) }
+    var customTitle by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(workspaces) {
         if (workspaceId.isBlank() || workspaces.none { it.id == workspaceId }) {
@@ -445,6 +462,30 @@ private fun CreateSessionDialog(
                     value = threshold,
                     onValueChange = { threshold = it },
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = autoGenerateTitle,
+                        onCheckedChange = { autoGenerateTitle = it },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "自动生成标题（首轮后仅生成一次）",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                if (!autoGenerateTitle) {
+                    OutlinedTextField(
+                        value = customTitle,
+                        onValueChange = { customTitle = it },
+                        label = { Text("会话标题（可选）") },
+                        placeholder = { Text("留空则使用默认时间标题") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                }
             }
         },
         confirmButton = {
@@ -455,6 +496,8 @@ private fun CreateSessionDialog(
                         modelId,
                         threshold,
                         reasoningChoice.takeIf { it.isNotBlank() },
+                        autoGenerateTitle,
+                        customTitle,
                     )
                 },
                 enabled = workspaceId.isNotBlank() && modelId.isNotBlank(),
@@ -475,9 +518,16 @@ fun EditSessionDialog(
     session: Session,
     models: List<ModelConfig>,
     providers: List<ProviderConfig>,
+    titleGenerating: Boolean,
     onDismiss: () -> Unit,
-    onSave: (modelId: String, threshold: Float, reasoningLevel: String?) -> Unit,
+    onSave: (
+        title: String,
+        modelId: String,
+        threshold: Float,
+        reasoningLevel: String?,
+    ) -> Unit,
 ) {
+    var title by rememberSaveable(session.id) { mutableStateOf(session.title) }
     var modelId by rememberSaveable(session.id) { mutableStateOf(session.modelId) }
     var threshold by rememberSaveable(session.id) { mutableFloatStateOf(session.compressionThreshold) }
     var reasoningChoice by rememberSaveable(session.id) {
@@ -504,6 +554,28 @@ fun EditSessionDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("会话标题") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    enabled = !titleGenerating,
+                )
+                if (titleGenerating) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "正在生成标题，请稍候…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 DropdownSelector(
                     label = "模型",
                     selectedText = selectedModel?.let { model ->
@@ -532,9 +604,14 @@ fun EditSessionDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(modelId, threshold, reasoningChoice.takeIf { it.isNotBlank() })
+                    onSave(
+                        title,
+                        modelId,
+                        threshold,
+                        reasoningChoice.takeIf { it.isNotBlank() },
+                    )
                 },
-                enabled = modelId.isNotBlank(),
+                enabled = !titleGenerating && modelId.isNotBlank() && title.isNotBlank(),
             ) {
                 Text("保存")
             }

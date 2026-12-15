@@ -34,6 +34,7 @@ import com.wmobile.agent.network.WebFetchService
 import com.wmobile.agent.network.WebSearchCallResult
 import com.wmobile.agent.network.WebSearchService
 import com.wmobile.agent.runtime.SessionManager
+import com.wmobile.agent.runtime.TitleGenerationEvent
 import com.wmobile.agent.data.FileBrowserRepository
 import com.wmobile.agent.data.FileItem
 import com.wmobile.agent.data.StorageManager
@@ -225,6 +226,7 @@ class AgentViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val activeSessionIds: StateFlow<Set<String>> = sessionManager.activeSessionIds
+    val titleGenerationSessionIds: StateFlow<Set<String>> = sessionManager.titleGenerationSessionIds
 
     private val _selectedSessionId = MutableStateFlow<String?>(null)
     val selectedSessionId: StateFlow<String?> = _selectedSessionId.asStateFlow()
@@ -356,6 +358,14 @@ class AgentViewModel(
     private var permissionRequestCounter = 0L
 
     init {
+        viewModelScope.launch {
+            sessionManager.titleGenerationEvents.collect { event ->
+                when (event) {
+                    is TitleGenerationEvent.NoContent -> toast("暂无可用于生成标题的对话内容")
+                    is TitleGenerationEvent.Failed -> toast("生成标题失败：${event.message}")
+                }
+            }
+        }
         viewModelScope.launch {
             try {
                 repository.ensureDefaults()
@@ -641,6 +651,8 @@ class AgentViewModel(
         modelId: String,
         compressionThreshold: Float,
         reasoningLevel: String?,
+        autoGenerateTitle: Boolean = true,
+        customTitle: String = "",
     ) {
         viewModelScope.launch {
             try {
@@ -650,7 +662,10 @@ class AgentViewModel(
                 val model = repository.getModel(modelId)
                     ?: throw IllegalArgumentException("所选模型不存在")
                 val now = System.currentTimeMillis()
-                val title = "新会话 " + SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(now))
+                val placeholderTitle = "新会话 " + SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(now))
+                val custom = if (autoGenerateTitle) "" else customTitle.trim()
+                val title = custom.ifEmpty { placeholderTitle }
+                val customized = custom.isNotEmpty()
                 val session = Session(
                     id = UUID.randomUUID().toString(),
                     title = title,
@@ -658,6 +673,10 @@ class AgentViewModel(
                     modelId = modelId,
                     reasoningLevel = resolveReasoningLevel(model, reasoningLevel),
                     compressionThreshold = compressionThreshold.coerceIn(0.2f, 0.95f),
+                    autoGenerateTitle = autoGenerateTitle,
+                    autoTitleUsed = !autoGenerateTitle,
+                    titleCustomized = customized,
+                    titleLocked = customized,
                     createdAt = now,
                     updatedAt = now,
                 )
@@ -672,26 +691,49 @@ class AgentViewModel(
 
     fun updateSession(
         sessionId: String,
+        title: String,
         modelId: String,
         compressionThreshold: Float,
         reasoningLevel: String?,
     ) {
         viewModelScope.launch {
             try {
+                if (sessionId in sessionManager.titleGenerationSessionIds.value) {
+                    toast("正在生成标题，请稍候")
+                    return@launch
+                }
                 val session = repository.getSession(sessionId)
                     ?: throw IllegalStateException("会话不存在")
                 if (session.archived) {
                     toast("已归档，仅供查看")
                     return@launch
                 }
+                val trimmedTitle = title.trim()
+                if (trimmedTitle.isEmpty()) {
+                    throw IllegalArgumentException("会话标题不能为空")
+                }
                 val model = repository.getModel(modelId)
                     ?: throw IllegalArgumentException("所选模型不存在")
+                val resolvedReasoning = resolveReasoningLevel(model, reasoningLevel)
+                val clampedThreshold = compressionThreshold.coerceIn(0.2f, 0.95f)
+                val titleChanged = trimmedTitle != session.title
+                val otherSettingsChanged = modelId != session.modelId ||
+                    resolvedReasoning != session.reasoningLevel ||
+                    clampedThreshold != session.compressionThreshold
+                if (sessionId in sessionManager.titleGenerationSessionIds.value) {
+                    toast("正在生成标题，请稍候")
+                    return@launch
+                }
                 repository.saveSession(
                     session.copy(
+                        title = trimmedTitle,
                         modelId = modelId,
-                        reasoningLevel = resolveReasoningLevel(model, reasoningLevel),
-                        compressionThreshold = compressionThreshold.coerceIn(0.2f, 0.95f),
-                        updatedAt = System.currentTimeMillis(),
+                        reasoningLevel = resolvedReasoning,
+                        compressionThreshold = clampedThreshold,
+                        autoTitleUsed = if (titleChanged) true else session.autoTitleUsed,
+                        titleCustomized = if (titleChanged) true else session.titleCustomized,
+                        titleLocked = if (titleChanged) true else session.titleLocked,
+                        updatedAt = if (otherSettingsChanged) System.currentTimeMillis() else session.updatedAt,
                     )
                 )
                 toast("会话设置已更新")
@@ -699,6 +741,23 @@ class AgentViewModel(
                 if (t is CancellationException) throw t
                 _snackbarEvents.tryEmit("更新会话失败：${t.message ?: "未知错误"}")
             }
+        }
+    }
+
+    fun generateTitle(sessionId: String) {
+        viewModelScope.launch {
+            val session = runCatching { repository.getSession(sessionId) }.getOrNull()
+            if (session == null) {
+                toast("会话不存在")
+                return@launch
+            }
+            if (session.archived) {
+                toast("已归档，仅供查看")
+                return@launch
+            }
+            if (sessionId in sessionManager.titleGenerationSessionIds.value) return@launch
+            runCatching { sessionManager.generateTitle(sessionId) }
+                .onFailure { toast("生成标题失败：${it.message ?: "未知错误"}") }
         }
     }
 

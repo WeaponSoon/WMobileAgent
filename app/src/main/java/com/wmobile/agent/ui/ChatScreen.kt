@@ -105,6 +105,7 @@ fun ChatScreen(
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val activeSessionIds by viewModel.activeSessionIds.collectAsStateWithLifecycle()
+    val titleGenerationSessionIds by viewModel.titleGenerationSessionIds.collectAsStateWithLifecycle()
     val composerText by viewModel.composerText.collectAsStateWithLifecycle()
     val composerAttachments by viewModel.composerAttachments.collectAsStateWithLifecycle()
     val isImporting by viewModel.isImportingAttachments.collectAsStateWithLifecycle()
@@ -135,6 +136,7 @@ fun ChatScreen(
     val model = models.firstOrNull { it.id == session.modelId }
     val providerName = providers.firstOrNull { it.id == model?.providerId }?.name
     val isActive = sessionId in activeSessionIds
+    val isGeneratingTitle = sessionId in titleGenerationSessionIds
     val isArchived = session.archived
     var showEditDialog by rememberSaveable(sessionId) { mutableStateOf(false) }
 
@@ -222,6 +224,22 @@ fun ChatScreen(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) {
                     Text("压缩上下文")
+                }
+                TextButton(
+                    onClick = { viewModel.generateTitle(sessionId) },
+                    enabled = !isGeneratingTitle,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    if (isGeneratingTitle) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("生成中…")
+                    } else {
+                        Text("生成标题")
+                    }
                 }
             }
         }
@@ -356,9 +374,16 @@ fun ChatScreen(
             session = session,
             models = models,
             providers = providers,
+            titleGenerating = isGeneratingTitle,
             onDismiss = { showEditDialog = false },
-            onSave = { modelId, threshold, reasoningLevel ->
-                viewModel.updateSession(sessionId, modelId, threshold, reasoningLevel)
+            onSave = { title, modelId, threshold, reasoningLevel ->
+                viewModel.updateSession(
+                    sessionId,
+                    title,
+                    modelId,
+                    threshold,
+                    reasoningLevel,
+                )
                 showEditDialog = false
             },
         )

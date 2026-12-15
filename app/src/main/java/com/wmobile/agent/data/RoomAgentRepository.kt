@@ -145,6 +145,10 @@ class RoomAgentRepository(
         contextStartMessageId = contextStartMessageId,
         instructionHashesJson = instructionHashesJson,
         archived = archived,
+        autoGenerateTitle = autoGenerateTitle,
+        autoTitleUsed = autoTitleUsed,
+        titleCustomized = titleCustomized,
+        titleLocked = titleLocked,
         createdAt = createdAt,
         updatedAt = updatedAt,
     )
@@ -159,6 +163,10 @@ class RoomAgentRepository(
         contextStartMessageId = contextStartMessageId,
         instructionHashesJson = instructionHashesJson,
         archived = archived,
+        autoGenerateTitle = autoGenerateTitle,
+        autoTitleUsed = autoTitleUsed,
+        titleCustomized = titleCustomized,
+        titleLocked = titleLocked,
         createdAt = createdAt,
         updatedAt = updatedAt,
     )
