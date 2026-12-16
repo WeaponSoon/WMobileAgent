@@ -56,6 +56,7 @@ fun ShareReceiveScreen(viewModel: AgentViewModel) {
     val workspaces by viewModel.workspaces.collectAsStateWithLifecycle()
     val models by viewModel.models.collectAsStateWithLifecycle()
     val providers by viewModel.providers.collectAsStateWithLifecycle()
+    val defaultModelId by viewModel.defaultModelId.collectAsStateWithLifecycle()
 
     val share = state ?: return
     var showCreateSessionDialog by rememberSaveable { mutableStateOf(false) }
@@ -221,6 +222,7 @@ fun ShareReceiveScreen(viewModel: AgentViewModel) {
             workspaces = workspaces,
             models = models,
             providers = providers,
+            defaultModelId = defaultModelId,
             onDismiss = { showCreateSessionDialog = false },
             onCreate = { workspaceId, modelId, threshold, reasoningLevel, autoGenerateTitle, customTitle ->
                 viewModel.createSession(

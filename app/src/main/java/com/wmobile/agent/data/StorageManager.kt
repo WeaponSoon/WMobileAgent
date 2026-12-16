@@ -16,6 +16,9 @@ import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
 import com.wmobile.agent.domain.Workspace
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -28,6 +31,11 @@ import java.util.UUID
 
 class StorageManager(context: Context) {
     private val appContext = context.applicationContext
+    private val settingsPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val _defaultModelId = MutableStateFlow(
+        settingsPrefs.getString(KEY_DEFAULT_MODEL_ID, null)?.takeIf { it.isNotBlank() },
+    )
+    val defaultModelId: StateFlow<String?> = _defaultModelId.asStateFlow()
 
     val globalDir: File
 
@@ -169,6 +177,17 @@ class StorageManager(context: Context) {
         val path = documentId.substringAfter(':', documentId).trim('/', '\\')
         if (path.isEmpty()) return null
         return path.substringAfterLast('/').trim().ifEmpty { null }
+    }
+
+    fun saveDefaultModelId(modelId: String) {
+        val trimmed = modelId.trim()
+        if (trimmed.isEmpty()) {
+            settingsPrefs.edit().remove(KEY_DEFAULT_MODEL_ID).apply()
+            _defaultModelId.value = null
+            return
+        }
+        settingsPrefs.edit().putString(KEY_DEFAULT_MODEL_ID, trimmed).apply()
+        _defaultModelId.value = trimmed
     }
 
     fun hasPublicStoragePermission(): Boolean {
@@ -536,6 +555,8 @@ class StorageManager(context: Context) {
 
     private companion object {
         const val MAX_TEXT_BYTES = 1024 * 1024
+        const val PREFS_NAME = "agent_prefs"
+        const val KEY_DEFAULT_MODEL_ID = "default_model_id"
     }
 }
 

@@ -239,6 +239,8 @@ class AgentViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val defaultModelId: StateFlow<String?> = storageManager.defaultModelId
+
     val activeSessionIds: StateFlow<Set<String>> = sessionManager.activeSessionIds
     val titleGenerationSessionIds: StateFlow<Set<String>> = sessionManager.titleGenerationSessionIds
 
@@ -1869,6 +1871,26 @@ class AgentViewModel(
     // endregion
 
     // region Providers and models
+
+    fun setDefaultModel(modelId: String) {
+        val trimmed = modelId.trim()
+        if (trimmed.isEmpty()) {
+            toast("请选择默认模型")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                if (repository.getModel(trimmed) == null) {
+                    throw IllegalArgumentException("所选模型不存在")
+                }
+                storageManager.saveDefaultModelId(trimmed)
+                toast("已设置默认模型")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _snackbarEvents.tryEmit("设置默认模型失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
 
     fun saveProvider(provider: ProviderConfig) {
         viewModelScope.launch {

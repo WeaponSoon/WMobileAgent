@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -92,6 +93,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     val webSearchTestState by viewModel.webSearchTestState.collectAsStateWithLifecycle()
     val webFetchConfig by viewModel.webFetchConfig.collectAsStateWithLifecycle()
     val webFetchTestState by viewModel.webFetchTestState.collectAsStateWithLifecycle()
+    val defaultModelId by viewModel.defaultModelId.collectAsStateWithLifecycle()
 
     var editingProviderId by rememberSaveable { mutableStateOf<String?>(null) }
     var draftProvider by remember { mutableStateOf<ProviderConfig?>(null) }
@@ -99,6 +101,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     var deleteTarget by remember { mutableStateOf<ProviderConfig?>(null) }
     var showWebSearchSettings by rememberSaveable { mutableStateOf(false) }
     var showWebFetchSettings by rememberSaveable { mutableStateOf(false) }
+    var showDefaultModelDialog by rememberSaveable { mutableStateOf(false) }
 
     val defaultIds = remember { ProviderTemplates.defaults.map { it.id }.toSet() }
     val editingProvider = editingProviderId?.let { id ->
@@ -173,6 +176,12 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                DefaultModelCard(
+                    defaultModelId = defaultModelId,
+                    models = models,
+                    providers = providers,
+                    onClick = { showDefaultModelDialog = true },
+                )
                 WebSearchCard(
                     state = webSearchConfig,
                     onClick = { showWebSearchSettings = true },
@@ -260,6 +269,19 @@ fun ProviderScreen(viewModel: AgentViewModel) {
         }
     }
 
+    if (showDefaultModelDialog) {
+        DefaultModelDialog(
+            models = models,
+            providers = providers,
+            currentDefaultModelId = defaultModelId,
+            onDismiss = { showDefaultModelDialog = false },
+            onSave = { modelId ->
+                viewModel.setDefaultModel(modelId)
+                showDefaultModelDialog = false
+            },
+        )
+    }
+
     if (showNewProviderDialog) {
         NewProviderDialog(
             onDismiss = { showNewProviderDialog = false },
@@ -307,6 +329,165 @@ fun ProviderScreen(viewModel: AgentViewModel) {
             },
         )
     }
+}
+
+@Composable
+private fun DefaultModelCard(
+    defaultModelId: String?,
+    models: List<ModelConfig>,
+    providers: List<ProviderConfig>,
+    onClick: () -> Unit,
+) {
+    val selectedModel = defaultModelId?.let { id -> models.firstOrNull { it.id == id } }
+    val selectedProviderName = selectedModel?.let { model ->
+        providers.firstOrNull { it.id == model.providerId }?.name ?: "未知供应商"
+    }
+    val statusText = when {
+        models.isEmpty() -> "暂无可用模型"
+        selectedModel != null -> "${selectedModel.displayName} · ${selectedProviderName ?: "未知供应商"}"
+        defaultModelId.isNullOrBlank() ->
+            "未设置 · 新建会话默认使用第一项（${models.first().displayName}）"
+        else -> "默认模型已失效 · 将回退到列表第一项"
+    }
+    val statusColor = if (selectedModel != null) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.SmartToy,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "默认模型",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = statusColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "用于新建会话默认选择",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DefaultModelDialog(
+    models: List<ModelConfig>,
+    providers: List<ProviderConfig>,
+    currentDefaultModelId: String?,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    val providerNames = remember(providers) { providers.associate { it.id to it.name } }
+    var selectedModelId by rememberSaveable {
+        mutableStateOf(
+            currentDefaultModelId?.takeIf { id -> models.any { it.id == id } }
+                ?: models.firstOrNull()?.id
+                ?: ""
+        )
+    }
+
+    LaunchedEffect(models, currentDefaultModelId) {
+        if (selectedModelId.isBlank() || models.none { it.id == selectedModelId }) {
+            selectedModelId = currentDefaultModelId?.takeIf { id -> models.any { it.id == id } }
+                ?: models.firstOrNull()?.id
+                ?: ""
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择默认模型") },
+        text = {
+            if (models.isEmpty()) {
+                Text(
+                    text = "暂无可用模型，请先配置供应商并添加模型。",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    models.forEach { model ->
+                        val selected = model.id == selectedModelId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectedModelId = model.id }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = model.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = providerNames[model.providerId] ?: "未知供应商",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "已选择",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(selectedModelId) },
+                enabled = selectedModelId.isNotBlank() && models.any { it.id == selectedModelId },
+            ) {
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
 }
 
 @Composable

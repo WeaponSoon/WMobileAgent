@@ -63,6 +63,7 @@ fun SessionScreen(viewModel: AgentViewModel) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val activeSessionIds by viewModel.activeSessionIds.collectAsStateWithLifecycle()
     val selectedSessionId by viewModel.selectedSessionId.collectAsStateWithLifecycle()
+    val defaultModelId by viewModel.defaultModelId.collectAsStateWithLifecycle()
     val initializing by viewModel.initializing.collectAsStateWithLifecycle()
 
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
@@ -198,6 +199,7 @@ fun SessionScreen(viewModel: AgentViewModel) {
             workspaces = workspaces,
             models = models,
             providers = providers,
+            defaultModelId = defaultModelId,
             onDismiss = { showCreateDialog = false },
             onCreate = { workspaceId, modelId, threshold, reasoningLevel, autoGenerateTitle, customTitle ->
                 viewModel.createSession(
@@ -375,9 +377,13 @@ fun CreateSessionDialog(
         autoGenerateTitle: Boolean,
         customTitle: String,
     ) -> Unit,
+    defaultModelId: String? = null,
 ) {
     var workspaceId by rememberSaveable { mutableStateOf(workspaces.firstOrNull()?.id ?: "") }
-    var modelId by rememberSaveable { mutableStateOf(models.firstOrNull()?.id ?: "") }
+    var modelId by rememberSaveable {
+        mutableStateOf(resolveInitialModelId(models, defaultModelId))
+    }
+    var modelManuallySelected by rememberSaveable { mutableStateOf(false) }
     var threshold by rememberSaveable { mutableFloatStateOf(0.8f) }
     var reasoningChoice by rememberSaveable { mutableStateOf("") }
     var autoGenerateTitle by rememberSaveable { mutableStateOf(true) }
@@ -388,9 +394,12 @@ fun CreateSessionDialog(
             workspaceId = workspaces.firstOrNull()?.id ?: ""
         }
     }
-    LaunchedEffect(models) {
-        if (modelId.isBlank() || models.none { it.id == modelId }) {
-            modelId = models.firstOrNull()?.id ?: ""
+    LaunchedEffect(models, defaultModelId) {
+        val fallback = resolveInitialModelId(models, defaultModelId)
+        if (!modelManuallySelected) {
+            modelId = fallback
+        } else if (modelId.isBlank() || models.none { it.id == modelId }) {
+            modelId = fallback
         }
     }
 
@@ -448,7 +457,10 @@ fun CreateSessionDialog(
                     optionLabel = { model ->
                         "${model.displayName} · ${providerNames[model.providerId] ?: "未知供应商"}"
                     },
-                    onSelect = { modelId = it.id },
+                    onSelect = {
+                        modelManuallySelected = true
+                        modelId = it.id
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = models.isNotEmpty(),
                     emptyText = "暂无模型",
@@ -680,3 +692,8 @@ fun ThresholdSlider(
 }
 
 fun formatThreshold(value: Float): String = String.format(Locale.US, "%.2f", value)
+
+private fun resolveInitialModelId(models: List<ModelConfig>, defaultModelId: String?): String {
+    val preferred = defaultModelId?.takeIf { id -> models.any { it.id == id } }
+    return preferred ?: models.firstOrNull()?.id ?: ""
+}
