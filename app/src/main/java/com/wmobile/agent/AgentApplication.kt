@@ -19,6 +19,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 class AgentApplication : Application() {
@@ -71,6 +73,22 @@ class AgentApplication : Application() {
             applicationScope,
         )
         applicationScope.launch { repository.ensureDefaults() }
+        applicationScope.launch(Dispatchers.Main.immediate) {
+            combine(
+                sessionManager.activeSessionIds,
+                sessionManager.titleGenerationSessionIds,
+            ) { activeSessions, titleSessions ->
+                (activeSessions + titleSessions).size
+            }
+                .distinctUntilChanged()
+                .collect { taskCount ->
+                    if (taskCount > 0) {
+                        AgentExecutionService.startOrUpdate(this@AgentApplication, taskCount)
+                    } else {
+                        AgentExecutionService.stop(this@AgentApplication)
+                    }
+                }
+        }
     }
 
     override fun onTerminate() {

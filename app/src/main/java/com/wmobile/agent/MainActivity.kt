@@ -36,7 +36,30 @@ class MainActivity : ComponentActivity() {
         setContent {
             AgentApp(agentViewModel)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        container.webViewEngine.setAppInForeground(true)
         container.webViewEngine.attach(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isChangingConfigurations) {
+            container.webViewEngine.detach(
+                this,
+                "界面正在重建，当前网页渲染已中断，请稍后重试",
+            )
+        } else {
+            val reason = if (isFinishing) {
+                "界面已关闭，当前网页渲染已中断，请重新打开应用后重试"
+            } else {
+                "应用已进入后台，当前网页渲染已中断；该工具需要应用处于前台，请返回应用后重试"
+            }
+            container.webViewEngine.detach(this, reason)
+            container.webViewEngine.setAppInForeground(false)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -54,7 +77,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        container.webViewEngine.detach(this)
+        container.webViewEngine.detach(
+            this,
+            "界面已销毁，当前网页渲染已中断，请重新打开应用后重试",
+        )
         super.onDestroy()
     }
 

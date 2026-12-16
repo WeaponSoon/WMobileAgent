@@ -74,13 +74,28 @@ class HeadlessWebViewEngine {
     private var host: Host? = null
     private var activeSession: RenderSession? = null
 
+    @Volatile
+    private var appInForeground: Boolean = false
+
+    fun setAppInForeground(inForeground: Boolean) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { setAppInForeground(inForeground) }
+            return
+        }
+        if (appInForeground == inForeground) return
+        appInForeground = inForeground
+        if (!inForeground) {
+            activeSession?.abort(BACKGROUND_RENDER_FAILURE)
+        }
+    }
+
     fun attach(activity: ComponentActivity) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { attach(activity) }
             return
         }
         if (host?.activity === activity) return
-        detachInternal()
+        detachInternal("界面已切换，当前网页渲染已中断，请稍后重试")
         val root = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
         val container = FrameLayout(activity).apply {
             isFocusable = false
@@ -102,49 +117,65 @@ class HeadlessWebViewEngine {
         host = Host(activity, root, container)
     }
 
-    fun detach(activity: ComponentActivity) {
+    fun detach(
+        activity: ComponentActivity,
+        reason: String = "界面已销毁，当前网页渲染已中断，请重新打开应用后重试",
+    ) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { detach(activity) }
+            mainHandler.post { detach(activity, reason) }
             return
         }
         if (host?.activity !== activity) return
-        activeSession?.abort("Activity 已销毁，网页渲染已取消")
-        detachInternal()
+        activeSession?.abort(reason)
+        detachInternal(reason)
     }
 
-    private fun detachInternal() {
+    private fun detachInternal(reason: String) {
         val current = host ?: return
-        activeSession?.abort("界面已切换，网页渲染已取消")
+        activeSession?.abort(reason)
         activeSession = null
         host = null
         runCatching { current.container.removeAllViews() }
         runCatching { current.root.removeView(current.container) }
     }
 
-    suspend fun render(request: WebRenderRequest): WebRenderResult = renderMutex.withLock {
-        val mainOutcome = withContext(Dispatchers.Main.immediate) {
-            val currentHost = host
-            if (currentHost == null) {
-                return@withContext MainOutcome.Failure(
-                    "当前没有可用的界面来渲染网页，请保持应用界面打开后重试",
-                )
-            }
-            val session = RenderSession(currentHost, request)
-            activeSession = session
-            try {
-                session.start()
-                session.await()
-            } finally {
-                session.cleanup()
-                if (activeSession === session) activeSession = null
-            }
+    private suspend fun renderInForeground(request: WebRenderRequest): WebRenderResult {
+        if (!appInForeground) {
+            return WebRenderResult.Failure(BACKGROUND_RENDER_FAILURE)
         }
-        when (mainOutcome) {
-            is MainOutcome.ContentRaw -> decodeContent(mainOutcome)
-            is MainOutcome.ScreenshotBitmap -> compressScreenshot(mainOutcome)
-            is MainOutcome.Failure -> WebRenderResult.Failure(mainOutcome.message)
+        return renderMutex.withLock {
+            if (!appInForeground) {
+                return@withLock WebRenderResult.Failure(BACKGROUND_RENDER_FAILURE)
+            }
+            val mainOutcome = withContext(Dispatchers.Main.immediate) {
+                if (!appInForeground) {
+                    return@withContext MainOutcome.Failure(BACKGROUND_RENDER_FAILURE)
+                }
+                val currentHost = host
+                if (currentHost == null) {
+                    return@withContext MainOutcome.Failure(
+                        "当前没有可用的应用界面来渲染网页，请保持应用界面打开后重试",
+                    )
+                }
+                val session = RenderSession(currentHost, request)
+                activeSession = session
+                try {
+                    session.start()
+                    session.await()
+                } finally {
+                    session.cleanup()
+                    if (activeSession === session) activeSession = null
+                }
+            }
+            when (mainOutcome) {
+                is MainOutcome.ContentRaw -> decodeContent(mainOutcome)
+                is MainOutcome.ScreenshotBitmap -> compressScreenshot(mainOutcome)
+                is MainOutcome.Failure -> WebRenderResult.Failure(mainOutcome.message)
+            }
         }
     }
+
+    suspend fun render(request: WebRenderRequest): WebRenderResult = renderInForeground(request)
 
     private suspend fun decodeContent(outcome: MainOutcome.ContentRaw): WebRenderResult =
         withContext(Dispatchers.IO) {
@@ -758,6 +789,8 @@ class HeadlessWebViewEngine {
     }
 
     private companion object {
+        const val BACKGROUND_RENDER_FAILURE =
+            "应用当前不在前台，网页渲染与截图需要应用处于前台，请返回应用后重试"
         const val MAX_CONTENT_BYTES = 5 * 1024 * 1024
         const val MAX_JS_RAW_CHARS = 32 * 1024 * 1024
         const val MAX_SCREENSHOT_PIXELS = 32_000_000

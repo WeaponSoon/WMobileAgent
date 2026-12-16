@@ -1,5 +1,9 @@
 package com.wmobile.agent.ui
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,10 +37,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -58,7 +65,10 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
     val errorDialog by viewModel.errorDialog.collectAsStateWithLifecycle()
     val publicPermissionRequest by viewModel.publicPermissionRequest.collectAsStateWithLifecycle()
     val selectedSessionId by viewModel.selectedSessionId.collectAsStateWithLifecycle()
+    val activeSessionIds by viewModel.activeSessionIds.collectAsStateWithLifecycle()
+    val titleGenerationSessionIds by viewModel.titleGenerationSessionIds.collectAsStateWithLifecycle()
     val incomingShare by viewModel.incomingShare.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
@@ -72,6 +82,9 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
     ) { grants ->
         viewModel.onPublicPermissionResult(grants.isNotEmpty() && grants.values.all { it })
     }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { message ->
@@ -94,15 +107,46 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    var appResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.onAppResumed()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    appResumed = true
+                    viewModel.onAppResumed()
+                }
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    appResumed = false
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val hasRunningTasks = activeSessionIds.isNotEmpty() || titleGenerationSessionIds.isNotEmpty()
+    LaunchedEffect(appResumed, hasRunningTasks) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@LaunchedEffect
+        if (!appResumed || !hasRunningTasks) return@LaunchedEffect
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            return@LaunchedEffect
+        }
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, false)) {
+            return@LaunchedEffect
+        }
+        prefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED, true).apply()
+        runCatching {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -178,3 +222,6 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
         }
     }
 }
+
+private const val PREFS_NAME = "agent_prefs"
+private const val KEY_NOTIFICATION_PERMISSION_REQUESTED = "notification_permission_requested"

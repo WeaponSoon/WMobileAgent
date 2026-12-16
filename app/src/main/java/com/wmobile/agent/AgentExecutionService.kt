@@ -1,0 +1,129 @@
+package com.wmobile.agent
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+
+class AgentExecutionService : Service() {
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val taskCount = intent?.getIntExtra(EXTRA_TASK_COUNT, 0) ?: 0
+        if (taskCount <= 0) {
+            stopExecution()
+            return START_NOT_STICKY
+        }
+        startForeground(NOTIFICATION_ID, buildNotification(taskCount))
+        acquireWakeLock()
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun stopExecution() {
+        releaseWakeLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun ensureNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "后台任务",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "会话在后台继续运行时显示的通知"
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(taskCount: Int): Notification {
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle("WMobileAgent 后台运行中")
+            .setContentText("后台运行中：$taskCount 个会话任务")
+            .setContentIntent(contentIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .build()
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val powerManager = getSystemService(PowerManager::class.java) ?: return
+        wakeLock = powerManager.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            WAKE_LOCK_TAG,
+        ).apply {
+            setReferenceCounted(false)
+            acquire(WAKE_LOCK_TIMEOUT_MS)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        val lock = wakeLock ?: return
+        wakeLock = null
+        if (lock.isHeld) {
+            runCatching { lock.release() }
+        }
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "agent_execution"
+        private const val NOTIFICATION_ID = 1001
+        private const val EXTRA_TASK_COUNT = "task_count"
+        private const val WAKE_LOCK_TAG = "WMobileAgent:AgentExecution"
+        private const val WAKE_LOCK_TIMEOUT_MS = 12L * 60L * 60L * 1000L
+
+        fun startOrUpdate(context: Context, taskCount: Int) {
+            if (taskCount <= 0) {
+                stop(context)
+                return
+            }
+            val intent = Intent(context, AgentExecutionService::class.java)
+                .putExtra(EXTRA_TASK_COUNT, taskCount)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+
+        fun stop(context: Context) {
+            runCatching {
+                context.stopService(Intent(context, AgentExecutionService::class.java))
+            }
+        }
+    }
+}
