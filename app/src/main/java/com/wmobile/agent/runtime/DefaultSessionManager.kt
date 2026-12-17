@@ -1,6 +1,7 @@
 package com.wmobile.agent.runtime
 
 import com.wmobile.agent.domain.AgentRepository
+import com.wmobile.agent.domain.ApiProtocol
 import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
 import com.wmobile.agent.domain.Message
@@ -17,6 +18,7 @@ import com.wmobile.agent.network.ApiMessage
 import com.wmobile.agent.network.ChatEvent
 import com.wmobile.agent.network.ModelGateway
 import com.wmobile.agent.network.ModelGatewayException
+import com.wmobile.agent.network.ReasoningReplayPolicy
 import com.wmobile.agent.tools.ToolContext
 import com.wmobile.agent.tools.ToolDefinition
 import com.wmobile.agent.tools.ToolExecutor
@@ -44,6 +46,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.security.MessageDigest
 import kotlin.math.ceil
@@ -675,7 +681,12 @@ class DefaultSessionManager(
         val contextWindow = if (model.contextWindow > 0) model.contextWindow else 128000
         val threshold = contextWindow.toDouble() * session.compressionThreshold.toDouble()
         if (threshold <= 0.0) return session
-        val tokens = estimateTokens(active)
+        val tokens = estimateTokens(
+            messages = active,
+            provider = provider,
+            model = model,
+            toolsPresent = toolExecutor.definitions().isNotEmpty(),
+        )
         if (tokens.toDouble() <= threshold) return session
         return try {
             compressInternal(session, model, provider, active)
@@ -817,20 +828,47 @@ class DefaultSessionManager(
             }
         }
         if (startIndex >= all.size) return emptyList()
-        return all.subList(startIndex, all.size).filter { message ->
-            if (message.status == MessageStatus.ERROR || message.status == MessageStatus.STREAMING) {
-                false
-            } else if (message.role == MessageRole.ASSISTANT &&
-                message.content.isEmpty() &&
-                message.reasoning.isEmpty() &&
-                message.providerContentJson.isNullOrBlank() &&
-                message.toolCalls.isEmpty()
-            ) {
-                false
-            } else {
-                true
+        val active = mutableListOf<Message>()
+        all.subList(startIndex, all.size).forEach { message ->
+            when {
+                message.status == MessageStatus.STREAMING -> Unit
+                message.status == MessageStatus.ERROR -> {
+                    if (message.role == MessageRole.ASSISTANT &&
+                        !message.errorText.isNullOrBlank() &&
+                        hasGeneratedContent(message)
+                    ) {
+                        active.add(message)
+                        active.add(buildInterruptedReminder(message))
+                    }
+                }
+                message.role == MessageRole.ASSISTANT && !hasGeneratedContent(message) -> Unit
+                else -> active.add(message)
             }
         }
+        return active
+    }
+
+    private fun hasGeneratedContent(message: Message): Boolean =
+        message.content.isNotBlank() ||
+            message.reasoning.isNotBlank() ||
+            !message.providerContentJson.isNullOrBlank() ||
+            message.toolCalls.isNotEmpty()
+
+    private fun buildInterruptedReminder(message: Message): Message {
+        val error = message.errorText?.trim().orEmpty()
+        val content = buildString {
+            appendLine("<system-reminder>")
+            appendLine("上一条 assistant 回复在流式生成过程中异常中断，错误信息：$error")
+            appendLine("以上 assistant 内容不是完整回复，请继续未完成的工作，避免重复已完成的操作；不要把这次中断当作模型主动停止。")
+            append("</system-reminder>")
+        }
+        return Message(
+            sessionId = message.sessionId,
+            role = MessageRole.REMINDER,
+            content = content,
+            status = MessageStatus.COMPLETE,
+            createdAt = message.createdAt,
+        )
     }
 
     private fun Message.toApiMessage(): ApiMessage = ApiMessage(
@@ -991,7 +1029,12 @@ class DefaultSessionManager(
         return builder.toString()
     }
 
-    private fun estimateTokens(messages: List<Message>): Long {
+    private fun estimateTokens(
+        messages: List<Message>,
+        provider: ProviderConfig,
+        model: ModelConfig,
+        toolsPresent: Boolean,
+    ): Long {
         var cjk = 0L
         var other = 0L
         var extra = 0L
@@ -1003,9 +1046,51 @@ class DefaultSessionManager(
             }
         }
 
+        fun collectRawStrings(element: JsonElement, output: MutableList<String>) {
+            when (element) {
+                is JsonPrimitive -> if (element.isString) output.add(element.content)
+                is JsonArray -> element.forEach { collectRawStrings(it, output) }
+                is JsonObject -> element.values.forEach { collectRawStrings(it, output) }
+            }
+        }
+
+        val replayReasoningContent = ReasoningReplayPolicy.shouldReplayReasoningContent(
+            provider = provider,
+            model = model,
+            toolsPresent = toolsPresent,
+        )
         messages.forEach { message ->
             count(message.content)
-            count(message.reasoning)
+            if (message.role == MessageRole.ASSISTANT) {
+                when (provider.protocol) {
+                    ApiProtocol.ANTHROPIC -> {
+                        if (ReasoningReplayPolicy.hasAnthropicContent(message.providerContentJson)) {
+                            count(message.reasoning)
+                        }
+                    }
+                    ApiProtocol.OPENAI -> {
+                        val rawFields = ReasoningReplayPolicy.replayableOpenAiFields(
+                            message.providerContentJson,
+                            provider,
+                            model,
+                        )
+                        if (rawFields != null) {
+                            val rawStrings = mutableListOf<String>()
+                            collectRawStrings(rawFields, rawStrings)
+                            rawStrings.forEach { count(it) }
+                            val plainReasoning = message.reasoning
+                            if (replayReasoningContent &&
+                                plainReasoning.isNotEmpty() &&
+                                !rawStrings.joinToString("").contains(plainReasoning)
+                            ) {
+                                count(plainReasoning)
+                            }
+                        } else if (replayReasoningContent) {
+                            count(message.reasoning)
+                        }
+                    }
+                }
+            }
             message.toolCalls.forEach { call ->
                 count(call.id)
                 count(call.name)
@@ -1073,6 +1158,7 @@ class DefaultSessionManager(
         private val toolCalls = LinkedHashMap<Int, ToolCallAccumulator>()
         private var stopped = false
         private var status = MessageStatus.STREAMING
+        private var errorText: String? = initialMessage.errorText
         private var providerContentJson: String? = initialMessage.providerContentJson
         private var tokenUsage: TokenUsage? = initialMessage.tokenUsage
         private var lastSaved: Message = initialMessage
@@ -1168,6 +1254,7 @@ class DefaultSessionManager(
             tokenUsage = tokenUsage,
             toolCalls = toolCallsSnapshotLocked(),
             status = status,
+            errorText = errorText,
         )
 
         fun markCompleted(): Message = synchronized(lock) {
@@ -1177,14 +1264,10 @@ class DefaultSessionManager(
             buildMessageLocked()
         }
 
-        fun markError(errorText: String): Message = synchronized(lock) {
+        fun markError(errorMessage: String): Message = synchronized(lock) {
             if (!stopped) {
                 status = MessageStatus.ERROR
-                if (content.isEmpty()) {
-                    content.append(errorText)
-                } else {
-                    content.append("\n\n").append(errorText)
-                }
+                errorText = errorMessage
             }
             buildMessageLocked()
         }

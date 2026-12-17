@@ -645,11 +645,22 @@ private fun AssistantBubble(message: Message) {
                     }
 
                     message.status == MessageStatus.ERROR -> {
-                        Text(
-                            text = "生成出错",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "生成出错",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            message.errorText?.trim()?.takeIf { it.isNotEmpty() }?.let { error ->
+                                SelectionContainer {
+                                    Text(
+                                        text = error,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     message.content.isBlank() && message.reasoning.isBlank() && message.toolCalls.isEmpty() -> {

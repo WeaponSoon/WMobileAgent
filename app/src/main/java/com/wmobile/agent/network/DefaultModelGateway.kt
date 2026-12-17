@@ -128,10 +128,19 @@ class DefaultModelGateway(
 
         var finishedEmitted = false
         val anthropicState = AnthropicStreamState()
+        val openAiState = if (provider.protocol == ApiProtocol.OPENAI) {
+            OpenAiStreamState(provider.id, model.remoteId)
+        } else {
+            null
+        }
 
         fun emit(event: ChatEvent) {
             if (event is ChatEvent.Finished) finishedEmitted = true
             trySend(event)
+        }
+
+        fun emitOpenAiProviderContentOnce() {
+            openAiState?.finalizeProviderContent()?.let { emit(ChatEvent.ProviderContent(it)) }
         }
 
         val listener = object : EventSourceListener() {
@@ -139,7 +148,7 @@ class DefaultModelGateway(
 
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
                 try {
-                    val parsed = parseSseData(provider.protocol, data, provider.apiKey, anthropicState)
+                    val parsed = parseSseData(provider.protocol, data, provider.apiKey, anthropicState, openAiState)
                     parsed.events.forEach { emit(it) }
                     if (parsed.done) {
                         if (!finishedEmitted) {
@@ -149,6 +158,7 @@ class DefaultModelGateway(
                         close()
                     }
                 } catch (t: Throwable) {
+                    emitOpenAiProviderContentOnce()
                     val message = when (t) {
                         is ModelGatewayException -> t.message ?: "模型服务返回错误"
                         else -> "解析模型流式响应失败：${sanitize(t.message ?: t.javaClass.simpleName, provider.apiKey)}"
@@ -160,6 +170,8 @@ class DefaultModelGateway(
             override fun onClosed(eventSource: EventSource) {
                 if (provider.protocol == ApiProtocol.ANTHROPIC) {
                     anthropicState.finalizeEvents(::parseToolArguments).forEach { emit(it) }
+                } else {
+                    emitOpenAiProviderContentOnce()
                 }
                 if (!finishedEmitted) {
                     trySend(ChatEvent.Finished())
@@ -169,6 +181,7 @@ class DefaultModelGateway(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                emitOpenAiProviderContentOnce()
                 close(buildStreamFailure(provider, t, response))
             }
         }
@@ -235,9 +248,11 @@ class DefaultModelGateway(
         reasoningLevel: String?,
     ): String {
         val sanitized = sanitizeToolSequence(messages)
-        val injectReasoningContent = tools.isNotEmpty() &&
-            (provider.id.equals("deepseek", ignoreCase = true) ||
-                model.remoteId.contains("deepseek", ignoreCase = true))
+        val injectReasoningContent = ReasoningReplayPolicy.shouldReplayReasoningContent(
+            provider = provider,
+            model = model,
+            toolsPresent = tools.isNotEmpty(),
+        )
         return buildJsonObject {
             put("model", model.remoteId)
             put("stream", true)
@@ -257,7 +272,17 @@ class DefaultModelGateway(
                             put("content", wrapSystemReminder(message.content))
                         })
                         MessageRole.USER -> add(buildOpenAiUserMessage(message, model.supportsImages))
-                        MessageRole.ASSISTANT -> add(buildOpenAiAssistantMessage(message, injectReasoningContent))
+                        MessageRole.ASSISTANT -> add(
+                            buildOpenAiAssistantMessage(
+                                message = message,
+                                includeReasoningContent = injectReasoningContent,
+                                rawFields = ReasoningReplayPolicy.replayableOpenAiFields(
+                                    message.providerContentJson,
+                                    provider,
+                                    model,
+                                ),
+                            ),
+                        )
                         MessageRole.TOOL -> add(buildJsonObject {
                             put("role", "tool")
                             put("tool_call_id", message.toolCallId.orEmpty())
@@ -316,6 +341,7 @@ class DefaultModelGateway(
     private fun buildOpenAiAssistantMessage(
         message: ApiMessage,
         includeReasoningContent: Boolean,
+        rawFields: JsonObject?,
     ): JsonObject = buildJsonObject {
         put("role", "assistant")
         if (message.toolCalls.isEmpty()) {
@@ -338,6 +364,11 @@ class DefaultModelGateway(
                     })
                 }
             })
+        }
+        rawFields?.forEach { (key, value) ->
+            if (ReasoningReplayPolicy.isSupportedOpenAiField(key)) {
+                put(key, value)
+            }
         }
         if (includeReasoningContent) {
             put("reasoning_content", message.reasoning)
@@ -373,7 +404,7 @@ class DefaultModelGateway(
                 }
             }
         }
-        val thinkingBudget = anthropicThinkingBudget(model, reasoningLevel)
+        val thinkingConfig = anthropicThinkingConfig(model, reasoningLevel)
         return buildJsonObject {
             put("model", model.remoteId)
             put("max_tokens", model.maxOutputTokens.coerceAtLeast(1))
@@ -381,11 +412,13 @@ class DefaultModelGateway(
             put("cache_control", buildJsonObject {
                 put("type", "ephemeral")
             })
-            if (thinkingBudget != null) {
-                put("thinking", buildJsonObject {
-                    put("type", "enabled")
-                    put("budget_tokens", thinkingBudget)
-                })
+            if (thinkingConfig != null) {
+                put("thinking", thinkingConfig.thinking)
+                thinkingConfig.effort?.let { effort ->
+                    put("output_config", buildJsonObject {
+                        put("effort", effort)
+                    })
+                }
             }
             if (systemTexts.isNotEmpty()) {
                 put("system", systemTexts.joinToString("\n\n"))
@@ -403,6 +436,68 @@ class DefaultModelGateway(
                 })
             }
         }.toString()
+    }
+
+    private data class AnthropicThinkingConfig(
+        val thinking: JsonObject,
+        val effort: String? = null,
+    )
+
+    private fun anthropicThinkingConfig(model: ModelConfig, reasoningLevel: String?): AnthropicThinkingConfig? {
+        val level = reasoningLevel?.trim()?.lowercase().orEmpty()
+        if (level.isEmpty() || level in ANTHROPIC_DEFAULT_REASONING_LEVELS) return null
+        val version = parseClaudeVersion(model.remoteId)
+        val supportsAdaptive = version != null &&
+            (version.first > 4 || (version.first == 4 && version.second >= 6))
+        if (supportsAdaptive) {
+            return AnthropicThinkingConfig(
+                thinking = buildJsonObject {
+                    put("type", "adaptive")
+                },
+                effort = anthropicEffort(level),
+            )
+        }
+        val budget = anthropicThinkingBudget(model, level) ?: return null
+        return AnthropicThinkingConfig(
+            thinking = buildJsonObject {
+                put("type", "enabled")
+                put("budget_tokens", budget)
+            },
+        )
+    }
+
+    private fun anthropicEffort(level: String): String = when (level) {
+        "minimal", "min", "low", "light" -> "low"
+        "medium", "mid", "moderate" -> "medium"
+        "high" -> "high"
+        "xhigh", "extra-high", "extra_high", "very-high" -> "xhigh"
+        "max", "maximum", "highest" -> "max"
+        else -> if (level in ANTHROPIC_EFFORT_LEVELS) level else "medium"
+    }
+
+    private fun parseClaudeVersion(remoteId: String): Pair<Int, Int>? {
+        val lower = remoteId.trim().lowercase()
+        val claudeIndex = lower.lastIndexOf("claude")
+        if (claudeIndex < 0) return null
+        val normalized = lower.substring(claudeIndex)
+            .replace('.', '-')
+            .replace('_', '-')
+            .replace(' ', '-')
+        val modern = Regex("claude-(?:opus|sonnet|haiku|fable|mythos)-([0-9]{1,2})(?:-([0-9]{1,2}))?(?![0-9])")
+            .find(normalized)
+        if (modern != null) {
+            val major = modern.groupValues[1].toIntOrNull() ?: return null
+            val minor = modern.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+            return major to minor
+        }
+        val legacy = Regex("claude-([0-9]{1,2})(?:-([0-9]{1,2}))?(?![0-9])")
+            .find(normalized)
+        if (legacy != null) {
+            val major = legacy.groupValues[1].toIntOrNull() ?: return null
+            val minor = legacy.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+            return major to minor
+        }
+        return null
     }
 
     private fun anthropicThinkingBudget(model: ModelConfig, reasoningLevel: String?): Int? {
@@ -756,19 +851,129 @@ class DefaultModelGateway(
         }
     }
 
+    private class OpenAiDetailEntry(val fields: LinkedHashMap<String, JsonElement>)
+
+    private inner class OpenAiStreamState(
+        private val providerId: String,
+        private val modelId: String,
+    ) {
+        private val details = mutableListOf<OpenAiDetailEntry>()
+        private val detailsById = HashMap<String, OpenAiDetailEntry>()
+        private val detailsByIndex = HashMap<Int, OpenAiDetailEntry>()
+        private val scalarFields = LinkedHashMap<String, JsonElement>()
+        private var finalized = false
+
+        fun consume(delta: JsonObject) {
+            synchronized(this) {
+                if (finalized) return
+                delta["reasoning_details"]?.let { ingestReasoningDetails(it) }
+                SCALAR_OPENAI_RAW_FIELDS.forEach { key ->
+                    val element = delta[key] ?: return@forEach
+                    if (element is JsonNull) return@forEach
+                    val existing = scalarFields[key]
+                    scalarFields[key] = when {
+                        element is JsonPrimitive && existing is JsonPrimitive && existing !is JsonNull -> {
+                            val merged = ReasoningReplayPolicy.mergeStreamString(existing.content, element.content)
+                            JsonPrimitive(merged)
+                        }
+                        element is JsonArray && existing is JsonArray -> {
+                            if (element == existing) existing else JsonArray(existing + element)
+                        }
+                        else -> element
+                    }
+                }
+            }
+        }
+
+        private fun ingestReasoningDetails(element: JsonElement) {
+            val items = when (element) {
+                is JsonArray -> element
+                is JsonObject -> listOf(element)
+                else -> return
+            }
+            items.forEach { item ->
+                val obj = item as? JsonObject ?: return@forEach
+                val id = obj.str("id")?.trim()?.takeIf { it.isNotEmpty() }
+                val index = obj.int("index")
+                val type = obj.str("type")
+                var entry: OpenAiDetailEntry? = id?.let { detailsById[it] }
+                if (entry == null && index != null) entry = detailsByIndex[index]
+                if (entry == null && id == null && index == null) {
+                    entry = details.lastOrNull()?.takeIf { detail ->
+                        if (type == null) {
+                            true
+                        } else {
+                            val detailType = detail.fields["type"] as? JsonPrimitive
+                            detailType != null && detailType !is JsonNull && detailType.content == type
+                        }
+                    }
+                }
+                if (entry == null) {
+                    entry = OpenAiDetailEntry(LinkedHashMap())
+                    details.add(entry)
+                }
+                if (id != null) detailsById[id] = entry
+                if (index != null) detailsByIndex[index] = entry
+                mergeDetail(entry, obj)
+            }
+        }
+
+        private fun mergeDetail(entry: OpenAiDetailEntry, incoming: JsonObject) {
+            incoming.forEach { (key, value) ->
+                if (value is JsonNull) return@forEach
+                val existing = entry.fields[key]
+                when {
+                    existing == null -> entry.fields[key] = value
+                    key in NON_APPENDABLE_DETAIL_FIELDS -> {
+                        if (existing is JsonPrimitive && existing !is JsonNull && existing.content.isEmpty()) {
+                            entry.fields[key] = value
+                        }
+                    }
+                    value is JsonPrimitive && existing is JsonPrimitive &&
+                        existing !is JsonNull && value.isString && existing.isString -> {
+                        val merged = ReasoningReplayPolicy.mergeStreamString(existing.content, value.content)
+                        if (merged != existing.content) entry.fields[key] = JsonPrimitive(merged)
+                    }
+                    else -> entry.fields[key] = value
+                }
+            }
+        }
+
+        @Synchronized
+        fun finalizeProviderContent(): String? {
+            if (finalized) return null
+            finalized = true
+            val fields = LinkedHashMap<String, JsonElement>()
+            if (details.isNotEmpty()) {
+                fields["reasoning_details"] = JsonArray(details.map { JsonObject(it.fields) })
+            }
+            scalarFields.forEach { (key, value) ->
+                fields[key] = value
+            }
+            if (fields.isEmpty()) return null
+            return ReasoningReplayPolicy.encodeOpenAiRawPayload(
+                providerId = providerId,
+                model = modelId,
+                fields = JsonObject(fields),
+            )
+        }
+    }
+
     private fun parseSseData(
         protocol: ApiProtocol,
         data: String,
         apiKey: String,
         anthropicState: AnthropicStreamState,
+        openAiState: OpenAiStreamState?,
     ): ParsedSse {
         val trimmed = data.trim()
         if (trimmed.isEmpty()) return ParsedSse(emptyList(), false)
         if (trimmed == "[DONE]") {
-            val events = if (protocol == ApiProtocol.ANTHROPIC) {
-                anthropicState.finalizeEvents(::parseToolArguments)
+            val events = mutableListOf<ChatEvent>()
+            if (protocol == ApiProtocol.ANTHROPIC) {
+                events.addAll(anthropicState.finalizeEvents(::parseToolArguments))
             } else {
-                emptyList()
+                openAiState?.finalizeProviderContent()?.let { events.add(ChatEvent.ProviderContent(it)) }
             }
             return ParsedSse(events, true)
         }
@@ -785,12 +990,16 @@ class DefaultModelGateway(
             ?: return ParsedSse(emptyList(), false)
 
         return when (protocol) {
-            ApiProtocol.OPENAI -> parseOpenAiChunk(obj, apiKey)
+            ApiProtocol.OPENAI -> parseOpenAiChunk(obj, apiKey, openAiState)
             ApiProtocol.ANTHROPIC -> parseAnthropicEvent(obj, apiKey, anthropicState)
         }
     }
 
-    private fun parseOpenAiChunk(obj: JsonObject, apiKey: String): ParsedSse {
+    private fun parseOpenAiChunk(
+        obj: JsonObject,
+        apiKey: String,
+        openAiState: OpenAiStreamState?,
+    ): ParsedSse {
         obj["error"]?.let { error ->
             throw ModelGatewayException("模型服务返回错误：${extractErrorElement(error, apiKey)}")
         }
@@ -801,6 +1010,7 @@ class DefaultModelGateway(
                 val choice = choiceEl as? JsonObject ?: return@forEach
                 val delta = choice["delta"] as? JsonObject ?: choice["message"] as? JsonObject
                 if (delta != null) {
+                    openAiState?.consume(delta)
                     delta.str("content")?.takeIf { it.isNotEmpty() }?.let {
                         events.add(ChatEvent.TextDelta(it))
                     }
@@ -827,6 +1037,9 @@ class DefaultModelGateway(
                 }
                 val finishReason = choice.str("finish_reason")
                 if (!finishReason.isNullOrBlank()) {
+                    openAiState?.finalizeProviderContent()?.let {
+                        events.add(ChatEvent.ProviderContent(it))
+                    }
                     events.add(ChatEvent.Finished(finishReason))
                 }
             }
@@ -1231,6 +1444,20 @@ class DefaultModelGateway(
             "（工具调用没有返回结果：可能由应用停止、进程终止或外部中断导致，不是工具自身业务失败；无法判断工具状态与是否已执行，可重试）"
         private val ANTHROPIC_DEFAULT_REASONING_LEVELS =
             setOf("default", "auto", "none", "off", "disabled")
+        private val ANTHROPIC_EFFORT_LEVELS = setOf("low", "medium", "high", "xhigh", "max")
+        private val SCALAR_OPENAI_RAW_FIELDS = listOf(
+            "encrypted_content",
+            "thought_signature",
+            "thoughtSignature",
+        )
+        private val NON_APPENDABLE_DETAIL_FIELDS = setOf(
+            "index",
+            "id",
+            "type",
+            "format",
+            "model",
+            "role",
+        )
         private val json = Json {
             ignoreUnknownKeys = true
             isLenient = true

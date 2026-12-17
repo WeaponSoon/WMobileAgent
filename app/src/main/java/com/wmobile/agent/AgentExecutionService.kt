@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -14,6 +16,7 @@ import androidx.core.content.ContextCompat
 
 class AgentExecutionService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -28,11 +31,13 @@ class AgentExecutionService : Service() {
         }
         startForeground(NOTIFICATION_ID, buildNotification(taskCount))
         acquireWakeLock()
+        acquireWifiLock()
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         releaseWakeLock()
+        releaseWifiLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -41,6 +46,7 @@ class AgentExecutionService : Service() {
 
     private fun stopExecution() {
         releaseWakeLock()
+        releaseWifiLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -103,11 +109,38 @@ class AgentExecutionService : Service() {
         }
     }
 
+    private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
+        val wifiManager = getSystemService(WifiManager::class.java) ?: return
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            WifiManager.WIFI_MODE_FULL
+        }
+        runCatching {
+            val lock = wifiLock ?: wifiManager.createWifiLock(mode, WIFI_LOCK_TAG)
+            lock.setReferenceCounted(false)
+            if (!lock.isHeld) {
+                lock.acquire()
+            }
+            wifiLock = lock
+        }
+    }
+
+    private fun releaseWifiLock() {
+        val lock = wifiLock ?: return
+        wifiLock = null
+        if (lock.isHeld) {
+            runCatching { lock.release() }
+        }
+    }
+
     companion object {
         private const val CHANNEL_ID = "agent_execution"
         private const val NOTIFICATION_ID = 1001
         private const val EXTRA_TASK_COUNT = "task_count"
         private const val WAKE_LOCK_TAG = "WMobileAgent:AgentExecution"
+        private const val WIFI_LOCK_TAG = "WMobileAgent:AgentExecution:Wifi"
         private const val WAKE_LOCK_TIMEOUT_MS = 12L * 60L * 60L * 1000L
 
         fun startOrUpdate(context: Context, taskCount: Int) {

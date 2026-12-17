@@ -71,6 +71,7 @@ data class MessageEntity(
     val toolArguments: String?,
     val status: String,
     val createdAt: Long,
+    val errorText: String? = null,
 )
 
 @Entity(tableName = "providers")

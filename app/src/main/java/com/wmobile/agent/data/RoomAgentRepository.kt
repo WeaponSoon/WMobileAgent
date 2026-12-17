@@ -233,6 +233,7 @@ class RoomAgentRepository(
         toolName = toolName,
         toolArguments = toolArguments,
         status = status.name,
+        errorText = errorText,
         createdAt = createdAt,
     )
 
@@ -250,6 +251,7 @@ class RoomAgentRepository(
         toolName = toolName,
         toolArguments = toolArguments,
         status = decodeStatus(status),
+        errorText = errorText,
         createdAt = createdAt,
     )
 

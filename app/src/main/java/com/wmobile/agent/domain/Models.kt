@@ -93,6 +93,7 @@ data class Message(
     val toolName: String? = null,
     val toolArguments: String? = null,
     val status: MessageStatus = MessageStatus.COMPLETE,
+    val errorText: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
 )
 
