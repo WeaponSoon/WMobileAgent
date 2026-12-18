@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.core.content.ContextCompat
@@ -52,9 +53,49 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wmobile.agent.domain.FontScalePreference
 
+private val AppLightColorScheme = lightColorScheme(
+    primary = Color(0xFF4B5EAA),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFE3E8FA),
+    onPrimaryContainer = Color(0xFF1E2B55),
+    secondaryContainer = Color(0xFFE1F0EC),
+    onSecondaryContainer = Color(0xFF193B34),
+    tertiaryContainer = Color(0xFFF3E7F3),
+    onTertiaryContainer = Color(0xFF442B45),
+    background = Color(0xFFF7F8FC),
+    onBackground = Color(0xFF181B22),
+    surface = Color.White,
+    onSurface = Color(0xFF181B22),
+    surfaceVariant = Color(0xFFE7EAF1),
+    onSurfaceVariant = Color(0xFF5B6272),
+    surfaceContainerLow = Color(0xFFF0F2F8),
+    surfaceContainerHigh = Color(0xFFE9EDF5),
+    outlineVariant = Color(0xFFD5DAE6),
+)
+
+private val AppDarkColorScheme = darkColorScheme(
+    primary = Color(0xFFB8C5FF),
+    onPrimary = Color(0xFF1D2D60),
+    primaryContainer = Color(0xFF354778),
+    onPrimaryContainer = Color(0xFFE0E6FF),
+    secondaryContainer = Color(0xFF29473F),
+    onSecondaryContainer = Color(0xFFC0E0D5),
+    tertiaryContainer = Color(0xFF49354A),
+    onTertiaryContainer = Color(0xFFEBD5EC),
+    background = Color(0xFF111318),
+    onBackground = Color(0xFFE5E8F0),
+    surface = Color(0xFF17191F),
+    onSurface = Color(0xFFE5E8F0),
+    surfaceVariant = Color(0xFF303540),
+    onSurfaceVariant = Color(0xFFB9C0CF),
+    surfaceContainerLow = Color(0xFF1C2029),
+    surfaceContainerHigh = Color(0xFF242A36),
+    outlineVariant = Color(0xFF434A5B),
+)
+
 @Composable
 fun AgentApp(viewModel: AgentViewModel) {
-    val colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
+    val colorScheme = if (isSystemInDarkTheme()) AppDarkColorScheme else AppLightColorScheme
     val fontScalePreference by viewModel.fontScalePreference.collectAsStateWithLifecycle()
     val scale = if (fontScalePreference == FontScalePreference.SYSTEM) 1.0f else fontScalePreference.scale
     val typography = remember(scale) { Typography().scaled(scale) }

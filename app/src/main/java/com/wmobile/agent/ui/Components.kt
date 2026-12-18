@@ -1,6 +1,7 @@
 package com.wmobile.agent.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -138,33 +139,47 @@ fun MarkdownText(
     ) {
         CompositionLocalProvider(LocalMarkdownTextStyle provides baseStyle) {
             SelectionContainer {
-                BasicRichText(
+                Column(
                     modifier = modifier,
-                    style = RichTextStyle(
-                        codeBlockStyle = CodeBlockStyle(
-                            textStyle = TextStyle(
-                                fontFamily = FontFamily.Monospace,
-                                color = codeTextColor,
-                                fontSize = 13.sp,
-                            ),
-                            modifier = Modifier.background(
-                                color = codeBackground,
-                                shape = RoundedCornerShape(6.dp),
-                            ),
-                            padding = 10.sp,
-                        ),
-                        stringStyle = RichTextStringStyle(
-                            codeStyle = androidx.compose.ui.text.SpanStyle(
-                                fontFamily = FontFamily.Monospace,
-                                background = codeBackground,
-                            ),
-                        ),
-                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Markdown(
-                        content = content,
-                        onLinkClicked = linkHandler?.let { handler -> { url -> handler(url) } },
-                    )
+                    val blocks = remember(content) { parseMarkdownBlocks(content) }
+                    blocks.forEach { block ->
+                        when (block) {
+                            is MarkdownBlock.Text -> {
+                                if (block.content.isNotBlank()) {
+                                    BasicRichText(
+                                        style = RichTextStyle(
+                                            codeBlockStyle = CodeBlockStyle(
+                                                textStyle = TextStyle(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = codeTextColor,
+                                                    fontSize = 13.sp,
+                                                ),
+                                                modifier = Modifier.background(
+                                                    color = codeBackground,
+                                                    shape = RoundedCornerShape(6.dp),
+                                                ),
+                                                padding = 10.sp,
+                                            ),
+                                            stringStyle = RichTextStringStyle(
+                                                codeStyle = androidx.compose.ui.text.SpanStyle(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    background = codeBackground,
+                                                ),
+                                            ),
+                                        ),
+                                    ) {
+                                        Markdown(
+                                            content = block.content,
+                                            onLinkClicked = linkHandler?.let { handler -> { url -> handler(url) } },
+                                        )
+                                    }
+                                }
+                            }
+                            is MarkdownBlock.Table -> MarkdownTableBlock(block)
+                        }
+                    }
                 }
             }
         }
