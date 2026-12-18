@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -78,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
@@ -161,6 +164,23 @@ fun ChatScreen(
                 viewModel.onFilesPicked(picked)
             }
         }
+    }
+    var pendingCameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var pendingCameraPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { captured ->
+        val uri = pendingCameraUri
+        val path = pendingCameraPath
+        if (captured && uri != null && path != null) {
+            viewModel.onFilesPicked(
+                listOf(PickedFile(uri, File(path).name, "image/jpeg")),
+            )
+        } else if (path != null) {
+            File(path).delete()
+        }
+        pendingCameraUri = null
+        pendingCameraPath = null
     }
 
     LaunchedEffect(
@@ -408,6 +428,28 @@ fun ChatScreen(
         ) {
             IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
                 Icon(Icons.Default.AttachFile, contentDescription = "添加附件")
+            }
+            IconButton(
+                onClick = {
+                    runCatching {
+                        val photoFile = File(context.cacheDir, "camera/photo_${System.currentTimeMillis()}.jpg")
+                        check(photoFile.parentFile?.mkdirs() == true || photoFile.parentFile?.isDirectory == true)
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.files",
+                            photoFile,
+                        )
+                        pendingCameraUri = uri
+                        pendingCameraPath = photoFile.absolutePath
+                        cameraLauncher.launch(uri)
+                    }.onFailure { error ->
+                        pendingCameraUri = null
+                        pendingCameraPath = null
+                        Toast.makeText(context, "无法打开相机：${error.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            ) {
+                Icon(Icons.Default.PhotoCamera, contentDescription = "拍照")
             }
             OutlinedTextField(
                 value = composerText,
