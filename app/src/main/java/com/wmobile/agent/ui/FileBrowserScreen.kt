@@ -288,7 +288,7 @@ fun FileBrowserScreen(
                                         viewModel.openFileBrowserItem(context, item)
                                     }
                                 },
-                                onOpenWith = { viewModel.openFileBrowserItem(context, item) },
+                                onOpenWith = { viewModel.openFileBrowserItem(context, item, forceChooser = true) },
                                 onShare = { viewModel.shareFileBrowserItem(context, item) },
                                 onCopy = { viewModel.copyFileBrowserItem(item) },
                                 onRename = { renameTarget = item },

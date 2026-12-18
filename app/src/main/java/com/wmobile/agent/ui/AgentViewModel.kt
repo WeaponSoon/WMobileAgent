@@ -1563,7 +1563,7 @@ class AgentViewModel(
         }
     }
 
-    fun openFileBrowserItem(context: Context, item: FileItem) {
+    fun openFileBrowserItem(context: Context, item: FileItem, forceChooser: Boolean = false) {
         if (item.isDirectory) return
         val current = _fileBrowserSession.value ?: return
         viewModelScope.launch {
@@ -1574,7 +1574,12 @@ class AgentViewModel(
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     clipData = ClipData.newRawUri(item.name, uri)
                 }
-                startExternalIntent(context, intent, "未找到可打开该文件的其他应用")
+                val openIntent = if (forceChooser) {
+                    Intent.createChooser(intent, "用其他应用打开 ${item.name}")
+                } else {
+                    intent
+                }
+                startExternalIntent(context, openIntent, "未找到可打开该文件的其他应用")
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 toast("打开文件失败：${t.message ?: "未知错误"}")

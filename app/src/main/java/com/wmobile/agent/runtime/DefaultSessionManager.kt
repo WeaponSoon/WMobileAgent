@@ -823,6 +823,11 @@ class DefaultSessionManager(
             builder.append("仍可使用绝对路径读写文件，或请用户修复工作区目录设置。\n")
         }
         builder.append("请在当前工作区内完成用户任务，修改文件前先查看现有内容，不要臆造工具执行结果。\n")
+        builder.append(
+            "向用户列出文件或目录时，使用 Markdown 链接逐项展示，链接目标使用工具返回的绝对路径，" +
+                "例如 [文件名](/绝对/路径/文件名)；不要只列纯文本路径或放进代码块。\n" +
+                "提及网页时也使用可点击的 Markdown 链接和完整 http(s) 地址，例如 [网页标题](https://example.com)。\n",
+        )
         if (tools.isNotEmpty()) {
             builder.append("\n可用工具：\n")
             tools.forEach { tool ->

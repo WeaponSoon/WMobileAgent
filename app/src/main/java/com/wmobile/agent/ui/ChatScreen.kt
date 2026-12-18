@@ -72,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -144,6 +145,7 @@ fun ChatScreen(
     var showEditDialog by rememberSaveable(sessionId) { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val markdownLinkHandler = remember(viewModel, context, workspace) {
         { url: String -> viewModel.openMarkdownLink(context, url, workspace) }
     }
@@ -416,7 +418,10 @@ fun ChatScreen(
             )
             Spacer(Modifier.width(4.dp))
             IconButton(
-                onClick = { viewModel.sendMessage() },
+                onClick = {
+                    keyboardController?.hide()
+                    viewModel.sendMessage()
+                },
                 enabled = !isImporting &&
                     pendingTextImport == null &&
                     (composerText.isNotBlank() || composerAttachments.isNotEmpty()),
