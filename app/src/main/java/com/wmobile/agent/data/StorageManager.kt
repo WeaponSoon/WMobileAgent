@@ -15,6 +15,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
 import com.wmobile.agent.domain.FontScalePreference
+import com.wmobile.agent.domain.ToolStepLimit
 import com.wmobile.agent.domain.Workspace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +42,14 @@ class StorageManager(context: Context) {
         FontScalePreference.fromId(settingsPrefs.getInt(KEY_FONT_SCALE, FontScalePreference.SYSTEM.id)),
     )
     val fontScalePreference: StateFlow<FontScalePreference> = _fontScalePreference.asStateFlow()
+    private val _maxToolSteps = MutableStateFlow(readMaxToolSteps())
+    val maxToolSteps: StateFlow<Int> = _maxToolSteps.asStateFlow()
+
+    private fun readMaxToolSteps(): Int = try {
+        ToolStepLimit.clamp(settingsPrefs.getInt(KEY_MAX_TOOL_STEPS, ToolStepLimit.DEFAULT))
+    } catch (_: Exception) {
+        ToolStepLimit.DEFAULT
+    }
 
     val globalDir: File
 
@@ -187,6 +196,14 @@ class StorageManager(context: Context) {
     fun saveFontScalePreference(preference: FontScalePreference) {
         settingsPrefs.edit().putInt(KEY_FONT_SCALE, preference.id).apply()
         _fontScalePreference.value = preference
+    }
+
+    fun saveMaxToolSteps(steps: Int) {
+        require(ToolStepLimit.isValid(steps)) {
+            "工具步骤上限必须在 ${ToolStepLimit.MIN}～${ToolStepLimit.MAX} 之间（含边界）"
+        }
+        settingsPrefs.edit().putInt(KEY_MAX_TOOL_STEPS, steps).apply()
+        _maxToolSteps.value = steps
     }
 
     fun saveDefaultModelId(modelId: String) {
@@ -568,6 +585,7 @@ class StorageManager(context: Context) {
         const val PREFS_NAME = "agent_prefs"
         const val KEY_DEFAULT_MODEL_ID = "default_model_id"
         const val KEY_FONT_SCALE = "font_scale"
+        const val KEY_MAX_TOOL_STEPS = "max_tool_steps"
     }
 }
 

@@ -12,6 +12,7 @@ import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.Session
 import com.wmobile.agent.domain.TokenUsage
 import com.wmobile.agent.domain.ToolCall
+import com.wmobile.agent.domain.ToolStepLimit
 import com.wmobile.agent.domain.UserMessageDraft
 import com.wmobile.agent.domain.Workspace
 import com.wmobile.agent.domain.cacheHitRate
@@ -62,6 +63,7 @@ class DefaultSessionManager(
     private val toolExecutor: ToolExecutor,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val globalDirectory: File? = null,
+    private val maxToolSteps: StateFlow<Int> = MutableStateFlow(ToolStepLimit.DEFAULT),
 ) : SessionManager {
 
     private val stateLock = Any()
@@ -251,7 +253,7 @@ class DefaultSessionManager(
             )
 
             var step = 0
-            while (step < MAX_TOOL_STEPS) {
+            while (step < ToolStepLimit.clamp(maxToolSteps.value)) {
                 step++
                 currentCoroutineContext().ensureActive()
                 activeSession = repository.getSession(sessionId) ?: activeSession
@@ -1454,7 +1456,6 @@ class DefaultSessionManager(
     )
 
     companion object {
-        private const val MAX_TOOL_STEPS = 32
         private const val FLUSH_INTERVAL_MS = 50L
         private const val FLUSH_CHAR_THRESHOLD = 256
         private const val INSTRUCTION_FILE_NAME = "AGENTS.md"

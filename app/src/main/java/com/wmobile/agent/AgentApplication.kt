@@ -59,6 +59,7 @@ class AgentApplication : Application() {
             toolExecutor,
             applicationScope,
             globalDirectory = storageManager.globalDir,
+            maxToolSteps = storageManager.maxToolSteps,
         )
         container = AppContainer(
             storageManager,

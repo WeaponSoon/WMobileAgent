@@ -77,6 +77,7 @@ import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.ProviderQuotaData
 import com.wmobile.agent.domain.ProviderQuotaKind
 import com.wmobile.agent.domain.ProviderTemplates
+import com.wmobile.agent.domain.ToolStepLimit
 import com.wmobile.agent.domain.isValidHttpUrl
 import java.text.SimpleDateFormat
 import java.time.Instant
@@ -108,6 +109,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     val webFetchTestState by viewModel.webFetchTestState.collectAsStateWithLifecycle()
     val defaultModelId by viewModel.defaultModelId.collectAsStateWithLifecycle()
     val fontScalePreference by viewModel.fontScalePreference.collectAsStateWithLifecycle()
+    val maxToolSteps by viewModel.maxToolSteps.collectAsStateWithLifecycle()
     val providerQuotas by viewModel.providerQuotas.collectAsStateWithLifecycle()
 
     DisposableEffect(Unit) {
@@ -123,6 +125,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     var showWebFetchSettings by rememberSaveable { mutableStateOf(false) }
     var showDefaultModelDialog by rememberSaveable { mutableStateOf(false) }
     var showFontScaleDialog by rememberSaveable { mutableStateOf(false) }
+    var showMaxToolStepsDialog by rememberSaveable { mutableStateOf(false) }
 
     val defaultIds = remember { ProviderTemplates.defaults.map { it.id }.toSet() }
     val editingProvider = editingProviderId?.let { id ->
@@ -209,6 +212,12 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     FontScaleCard(
                         preference = fontScalePreference,
                         onClick = { showFontScaleDialog = true },
+                    )
+                }
+                item {
+                    MaxToolStepsCard(
+                        maxToolSteps = maxToolSteps,
+                        onClick = { showMaxToolStepsDialog = true },
                     )
                 }
                 item { SettingsSectionTitle("网络服务") }
@@ -310,6 +319,17 @@ fun ProviderScreen(viewModel: AgentViewModel) {
             onSave = { preference ->
                 viewModel.setFontScalePreference(preference)
                 showFontScaleDialog = false
+            },
+        )
+    }
+
+    if (showMaxToolStepsDialog) {
+        MaxToolStepsDialog(
+            current = maxToolSteps,
+            onDismiss = { showMaxToolStepsDialog = false },
+            onSave = { steps ->
+                viewModel.setMaxToolSteps(steps)
+                showMaxToolStepsDialog = false
             },
         )
     }
@@ -482,6 +502,131 @@ private fun FontScaleDialog(
         },
         confirmButton = {
             Button(onClick = { onSave(FontScalePreference.fromId(selectedId)) }) {
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
+}
+
+@Composable
+private fun MaxToolStepsCard(
+    maxToolSteps: Int,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Settings,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "工具步骤上限",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "当前：$maxToolSteps 步",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "一步 = 一次模型请求及其返回的全部工具调用",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "单轮对话达到上限后自动停止 · 范围 ${ToolStepLimit.MIN}～${ToolStepLimit.MAX}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MaxToolStepsDialog(
+    current: Int,
+    onDismiss: () -> Unit,
+    onSave: (Int) -> Unit,
+) {
+    var input by rememberSaveable(current) { mutableStateOf(current.toString()) }
+    var errorText by rememberSaveable(current) { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("工具步骤上限") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "一步 = 一次模型请求及其返回的全部工具调用。达到上限后本轮对话将自动停止。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = {
+                        input = it
+                        errorText = null
+                    },
+                    label = { Text("每轮工具步骤上限") },
+                    supportingText = {
+                        Text("可设置范围 ${ToolStepLimit.MIN}～${ToolStepLimit.MAX}（含边界），默认 ${ToolStepLimit.DEFAULT}")
+                    },
+                    isError = errorText != null,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val error = errorText
+                if (error != null) {
+                    Text(
+                        text = error,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = input.trim()
+                    val parsed = trimmed.toIntOrNull()
+                    val error = when {
+                        trimmed.isEmpty() -> "请输入工具步骤上限"
+                        parsed == null -> "请输入 ${ToolStepLimit.MIN}～${ToolStepLimit.MAX} 之间的整数"
+                        !ToolStepLimit.isValid(parsed) ->
+                            "工具步骤上限必须在 ${ToolStepLimit.MIN}～${ToolStepLimit.MAX} 之间（含边界）"
+                        else -> null
+                    }
+                    if (error != null) {
+                        errorText = error
+                    } else {
+                        onSave(parsed!!)
+                    }
+                },
+            ) {
                 Text("保存")
             }
         },

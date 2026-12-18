@@ -22,6 +22,7 @@ import com.wmobile.agent.domain.ProviderQuotaKind
 import com.wmobile.agent.domain.ProviderQuotaResult
 import com.wmobile.agent.domain.ProviderTemplates
 import com.wmobile.agent.domain.Session
+import com.wmobile.agent.domain.ToolStepLimit
 import com.wmobile.agent.domain.UserMessageDraft
 import com.wmobile.agent.domain.Workspace
 import com.wmobile.agent.domain.AgentRepository
@@ -265,6 +266,7 @@ class AgentViewModel(
 
     val defaultModelId: StateFlow<String?> = storageManager.defaultModelId
     val fontScalePreference: StateFlow<FontScalePreference> = storageManager.fontScalePreference
+    val maxToolSteps: StateFlow<Int> = storageManager.maxToolSteps
 
     val activeSessionIds: StateFlow<Set<String>> = sessionManager.activeSessionIds
     val titleGenerationSessionIds: StateFlow<Set<String>> = sessionManager.titleGenerationSessionIds
@@ -1926,6 +1928,16 @@ class AgentViewModel(
 
     fun setFontScalePreference(preference: FontScalePreference) {
         storageManager.saveFontScalePreference(preference)
+    }
+
+    fun setMaxToolSteps(steps: Int) {
+        if (!ToolStepLimit.isValid(steps)) {
+            toast("工具步骤上限必须在 ${ToolStepLimit.MIN}～${ToolStepLimit.MAX} 之间（含边界）")
+            return
+        }
+        runCatching { storageManager.saveMaxToolSteps(steps) }
+            .onSuccess { toast("已设置工具步骤上限：$steps") }
+            .onFailure { toast("保存工具步骤上限失败：${it.message ?: "未知错误"}") }
     }
 
     fun setDefaultModel(modelId: String) {
