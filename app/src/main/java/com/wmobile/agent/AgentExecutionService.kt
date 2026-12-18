@@ -113,7 +113,7 @@ class AgentExecutionService : Service() {
         if (wifiLock?.isHeld == true) return
         val wifiManager = getSystemService(WifiManager::class.java) ?: return
         val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
         } else {
             WifiManager.WIFI_MODE_FULL
         }
