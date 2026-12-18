@@ -30,6 +30,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -43,21 +44,49 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wmobile.agent.domain.FontScalePreference
 
 @Composable
 fun AgentApp(viewModel: AgentViewModel) {
     val colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
-    MaterialTheme(colorScheme = colorScheme) {
+    val fontScalePreference by viewModel.fontScalePreference.collectAsStateWithLifecycle()
+    val scale = if (fontScalePreference == FontScalePreference.SYSTEM) 1.0f else fontScalePreference.scale
+    val typography = remember(scale) { Typography().scaled(scale) }
+    MaterialTheme(colorScheme = colorScheme, typography = typography) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             AgentAppContent(viewModel)
         }
     }
 }
+
+private fun Typography.scaled(scale: Float): Typography = copy(
+    displayLarge = displayLarge.scaled(scale),
+    displayMedium = displayMedium.scaled(scale),
+    displaySmall = displaySmall.scaled(scale),
+    headlineLarge = headlineLarge.scaled(scale),
+    headlineMedium = headlineMedium.scaled(scale),
+    headlineSmall = headlineSmall.scaled(scale),
+    titleLarge = titleLarge.scaled(scale),
+    titleMedium = titleMedium.scaled(scale),
+    titleSmall = titleSmall.scaled(scale),
+    bodyLarge = bodyLarge.scaled(scale),
+    bodyMedium = bodyMedium.scaled(scale),
+    bodySmall = bodySmall.scaled(scale),
+    labelLarge = labelLarge.scaled(scale),
+    labelMedium = labelMedium.scaled(scale),
+    labelSmall = labelSmall.scaled(scale),
+)
+
+private fun TextStyle.scaled(scale: Float): TextStyle = copy(
+    fontSize = fontSize * scale,
+    lineHeight = lineHeight * scale,
+)
 
 @Composable
 private fun AgentAppContent(viewModel: AgentViewModel) {

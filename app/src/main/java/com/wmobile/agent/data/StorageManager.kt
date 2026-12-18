@@ -14,6 +14,7 @@ import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
+import com.wmobile.agent.domain.FontScalePreference
 import com.wmobile.agent.domain.Workspace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +37,10 @@ class StorageManager(context: Context) {
         settingsPrefs.getString(KEY_DEFAULT_MODEL_ID, null)?.takeIf { it.isNotBlank() },
     )
     val defaultModelId: StateFlow<String?> = _defaultModelId.asStateFlow()
+    private val _fontScalePreference = MutableStateFlow(
+        FontScalePreference.fromId(settingsPrefs.getInt(KEY_FONT_SCALE, FontScalePreference.SYSTEM.id)),
+    )
+    val fontScalePreference: StateFlow<FontScalePreference> = _fontScalePreference.asStateFlow()
 
     val globalDir: File
 
@@ -177,6 +182,11 @@ class StorageManager(context: Context) {
         val path = documentId.substringAfter(':', documentId).trim('/', '\\')
         if (path.isEmpty()) return null
         return path.substringAfterLast('/').trim().ifEmpty { null }
+    }
+
+    fun saveFontScalePreference(preference: FontScalePreference) {
+        settingsPrefs.edit().putInt(KEY_FONT_SCALE, preference.id).apply()
+        _fontScalePreference.value = preference
     }
 
     fun saveDefaultModelId(modelId: String) {
@@ -557,6 +567,7 @@ class StorageManager(context: Context) {
         const val MAX_TEXT_BYTES = 1024 * 1024
         const val PREFS_NAME = "agent_prefs"
         const val KEY_DEFAULT_MODEL_ID = "default_model_id"
+        const val KEY_FONT_SCALE = "font_scale"
     }
 }
 

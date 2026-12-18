@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
 import com.wmobile.agent.domain.DiscoveredModel
+import com.wmobile.agent.domain.FontScalePreference
 import com.wmobile.agent.domain.Message
 import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.ProviderConfig
@@ -263,6 +264,7 @@ class AgentViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val defaultModelId: StateFlow<String?> = storageManager.defaultModelId
+    val fontScalePreference: StateFlow<FontScalePreference> = storageManager.fontScalePreference
 
     val activeSessionIds: StateFlow<Set<String>> = sessionManager.activeSessionIds
     val titleGenerationSessionIds: StateFlow<Set<String>> = sessionManager.titleGenerationSessionIds
@@ -1921,6 +1923,10 @@ class AgentViewModel(
     // endregion
 
     // region Providers and models
+
+    fun setFontScalePreference(preference: FontScalePreference) {
+        storageManager.saveFontScalePreference(preference)
+    }
 
     fun setDefaultModel(modelId: String) {
         val trimmed = modelId.trim()

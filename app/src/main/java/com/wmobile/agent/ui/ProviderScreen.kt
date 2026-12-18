@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wmobile.agent.domain.ApiProtocol
 import com.wmobile.agent.domain.DiscoveredModel
+import com.wmobile.agent.domain.FontScalePreference
 import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.DEFAULT_DEEPSEEK_FETCH_BASE_URL
 import com.wmobile.agent.domain.DEFAULT_DEEPSEEK_SEARCH_BASE_URL
@@ -105,6 +107,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     val webFetchConfig by viewModel.webFetchConfig.collectAsStateWithLifecycle()
     val webFetchTestState by viewModel.webFetchTestState.collectAsStateWithLifecycle()
     val defaultModelId by viewModel.defaultModelId.collectAsStateWithLifecycle()
+    val fontScalePreference by viewModel.fontScalePreference.collectAsStateWithLifecycle()
     val providerQuotas by viewModel.providerQuotas.collectAsStateWithLifecycle()
 
     DisposableEffect(Unit) {
@@ -119,6 +122,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     var showWebSearchSettings by rememberSaveable { mutableStateOf(false) }
     var showWebFetchSettings by rememberSaveable { mutableStateOf(false) }
     var showDefaultModelDialog by rememberSaveable { mutableStateOf(false) }
+    var showFontScaleDialog by rememberSaveable { mutableStateOf(false) }
 
     val defaultIds = remember { ProviderTemplates.defaults.map { it.id }.toSet() }
     val editingProvider = editingProviderId?.let { id ->
@@ -175,7 +179,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     Column {
                         Text("设置")
                         Text(
-                            text = "模型供应商 ${providers.size} 个",
+                            text = "模型、外观与网络服务",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -187,82 +191,94 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     }
                 },
             )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                DefaultModelCard(
-                    defaultModelId = defaultModelId,
-                    models = models,
-                    providers = providers,
-                    onClick = { showDefaultModelDialog = true },
-                )
-                WebSearchCard(
-                    state = webSearchConfig,
-                    onClick = { showWebSearchSettings = true },
-                )
-                WebFetchCard(
-                    state = webFetchConfig,
-                    onClick = { showWebFetchSettings = true },
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            ) {
-            when {
-                initializing && providers.isEmpty() -> {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        CircularProgressIndicator()
-                        Spacer(Modifier.height(12.dp))
-                        Text("加载中…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                item { SettingsSectionTitle("通用") }
+                item {
+                    DefaultModelCard(
+                        defaultModelId = defaultModelId,
+                        models = models,
+                        providers = providers,
+                        onClick = { showDefaultModelDialog = true },
+                    )
                 }
-
-                providers.isEmpty() -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = null,
-                            modifier = Modifier.size(56.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text("暂无供应商", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "新建供应商并配置 API 地址与模型",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        Button(onClick = { showNewProviderDialog = true }) {
-                            Icon(Icons.Default.Add, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("新建供应商")
+                item {
+                    FontScaleCard(
+                        preference = fontScalePreference,
+                        onClick = { showFontScaleDialog = true },
+                    )
+                }
+                item { SettingsSectionTitle("网络服务") }
+                item {
+                    WebSearchCard(
+                        state = webSearchConfig,
+                        onClick = { showWebSearchSettings = true },
+                    )
+                }
+                item {
+                    WebFetchCard(
+                        state = webFetchConfig,
+                        onClick = { showWebFetchSettings = true },
+                    )
+                }
+                item {
+                    SettingsSectionTitle(
+                        title = "模型供应商",
+                        subtitle = "${providers.size} 个 · 额度每 90 秒刷新",
+                    )
+                }
+                when {
+                    initializing && providers.isEmpty() -> {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                CircularProgressIndicator()
+                                Spacer(Modifier.height(12.dp))
+                                Text("加载中…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
-                }
 
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
+                    providers.isEmpty() -> {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(56.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text("暂无供应商", style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "新建供应商并配置 API 地址与模型",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(16.dp))
+                                Button(onClick = { showNewProviderDialog = true }) {
+                                    Icon(Icons.Default.Add, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("新建供应商")
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
                         items(providers, key = { it.id }) { provider ->
                             val isDefault = provider.id in defaultIds
                             val modelCount = models.count { it.providerId == provider.id }
@@ -284,8 +300,18 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     }
                 }
             }
-            }
         }
+    }
+
+    if (showFontScaleDialog) {
+        FontScaleDialog(
+            current = fontScalePreference,
+            onDismiss = { showFontScaleDialog = false },
+            onSave = { preference ->
+                viewModel.setFontScalePreference(preference)
+                showFontScaleDialog = false
+            },
+        )
     }
 
     if (showDefaultModelDialog) {
@@ -348,6 +374,123 @@ fun ProviderScreen(viewModel: AgentViewModel) {
             },
         )
     }
+}
+
+@Composable
+private fun SettingsSectionTitle(
+    title: String,
+    subtitle: String? = null,
+) {
+    Column(modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 2.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Medium,
+        )
+        subtitle?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FontScaleCard(
+    preference: FontScalePreference,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.TextFields,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "字体大小",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = preference.label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "应用于整个应用界面",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FontScaleDialog(
+    current: FontScalePreference,
+    onDismiss: () -> Unit,
+    onSave: (FontScalePreference) -> Unit,
+) {
+    var selectedId by rememberSaveable(current.id) { mutableStateOf(current.id) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("字体大小") },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                FontScalePreference.entries.forEach { preference ->
+                    val selected = preference.id == selectedId
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedId = preference.id }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = preference.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "已选择",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(FontScalePreference.fromId(selectedId)) }) {
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
 }
 
 @Composable
