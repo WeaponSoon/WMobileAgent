@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -71,9 +72,19 @@ import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.DEFAULT_DEEPSEEK_FETCH_BASE_URL
 import com.wmobile.agent.domain.DEFAULT_DEEPSEEK_SEARCH_BASE_URL
 import com.wmobile.agent.domain.ProviderConfig
+import com.wmobile.agent.domain.ProviderQuotaData
+import com.wmobile.agent.domain.ProviderQuotaKind
 import com.wmobile.agent.domain.ProviderTemplates
 import com.wmobile.agent.domain.isValidHttpUrl
+import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
+import kotlin.math.round
 
 private data class HeaderEntry(
     val key: String,
@@ -94,6 +105,12 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     val webFetchConfig by viewModel.webFetchConfig.collectAsStateWithLifecycle()
     val webFetchTestState by viewModel.webFetchTestState.collectAsStateWithLifecycle()
     val defaultModelId by viewModel.defaultModelId.collectAsStateWithLifecycle()
+    val providerQuotas by viewModel.providerQuotas.collectAsStateWithLifecycle()
+
+    DisposableEffect(Unit) {
+        viewModel.setProviderQuotaVisible(true)
+        onDispose { viewModel.setProviderQuotaVisible(false) }
+    }
 
     var editingProviderId by rememberSaveable { mutableStateOf<String?>(null) }
     var draftProvider by remember { mutableStateOf<ProviderConfig?>(null) }
@@ -253,6 +270,8 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                                 provider = provider,
                                 modelCount = modelCount,
                                 isDefaultTemplate = isDefault,
+                                quotaState = providerQuotas[provider.id],
+                                onRefreshQuota = { viewModel.refreshProviderQuota(provider.id) },
                                 onOpen = {
                                     draftProvider = null
                                     editingProviderId = provider.id
@@ -1010,9 +1029,12 @@ private fun ProviderCard(
     provider: ProviderConfig,
     modelCount: Int,
     isDefaultTemplate: Boolean,
+    quotaState: ProviderQuotaUiState?,
+    onRefreshQuota: () -> Unit,
     onOpen: () -> Unit,
     onDelete: (() -> Unit)?,
 ) {
+    var goExpanded by rememberSaveable(provider.id) { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(12.dp),
         tonalElevation = 1.dp,
@@ -1100,8 +1122,304 @@ private fun ProviderCard(
                     },
                 )
             }
+            val quotaKind = ProviderQuotaKind.fromProviderId(provider.id)
+            if (quotaKind != null) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                ProviderQuotaSection(
+                    kind = quotaKind,
+                    state = quotaState,
+                    expanded = goExpanded,
+                    onToggleExpanded = { goExpanded = !goExpanded },
+                    onRefresh = onRefreshQuota,
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun ProviderQuotaSection(
+    kind: ProviderQuotaKind,
+    state: ProviderQuotaUiState?,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "供应商额度",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (kind != ProviderQuotaKind.OPENCODE_ZEN) {
+                val loading = state?.loading == true
+                if (loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                    )
+                }
+                TextButton(
+                    onClick = onRefresh,
+                    enabled = !loading,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("刷新", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        when (kind) {
+            ProviderQuotaKind.OPENCODE_ZEN -> Text(
+                text = "API Key 暂不支持查询 Zen 余额，请在 OpenCode 控制台查看",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            ProviderQuotaKind.DEEPSEEK -> DeepSeekQuotaContent(state)
+            ProviderQuotaKind.OPENCODE_GO -> OpenCodeGoQuotaContent(
+                state = state,
+                expanded = expanded,
+                onToggleExpanded = onToggleExpanded,
+            )
+        }
+        val updatedAt = state?.updatedAt
+        if (kind != ProviderQuotaKind.OPENCODE_ZEN && updatedAt != null) {
+            Text(
+                text = "最后更新：${formatQuotaTimestamp(updatedAt)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeepSeekQuotaContent(state: ProviderQuotaUiState?) {
+    if (state == null) {
+        Text(
+            text = "尚未查询",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    val data = state.data as? ProviderQuotaData.DeepSeek
+    if (state.loading && data == null && state.error == null) {
+        Text(
+            text = "正在查询余额…",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (data != null) {
+        if (!data.isAvailable) {
+            Text(
+                text = "账户当前不可用",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        if (data.balances.isEmpty()) {
+            Text(
+                text = "暂无余额信息",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            data.balances.forEach { info ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "可用余额",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${info.totalBalance} ${info.currency}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    val detail = buildList {
+                        info.toppedUpBalance?.let { add("充值 $it") }
+                        info.grantedBalance?.let { add("赠送 $it") }
+                    }.joinToString(" · ")
+                    if (detail.isNotEmpty()) {
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    val error = state.error
+    if (error != null) {
+        Text(
+            text = "查询失败：$error",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    } else if (state.loading && data != null) {
+        Text(
+            text = "正在刷新…",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun OpenCodeGoQuotaContent(
+    state: ProviderQuotaUiState?,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+) {
+    if (state == null) {
+        Text(
+            text = "尚未查询",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    val data = state.data as? ProviderQuotaData.OpenCodeGo
+    if (state.loading && data == null && state.error == null) {
+        Text(
+            text = "正在查询用量…",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (data != null) {
+        val windows = data.windows
+        if (windows.isEmpty()) {
+            Text(
+                text = "暂无用量窗口数据",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            val tightest = windows.maxByOrNull { it.usedPercent } ?: windows.first()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "最紧张：${tightest.label} · 已用 ${formatQuotaPercent(tightest.usedPercent)}% · 剩余 ${formatQuotaPercent(tightest.remainingPercent)}%",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = quotaUsageColor(tightest.usedPercent),
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (expanded) "收起" else "展开",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            if (expanded) {
+                windows.forEach { window ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = window.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "已用 ${formatQuotaPercent(window.usedPercent)}% · 剩余 ${formatQuotaPercent(window.remainingPercent)}%",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = quotaUsageColor(window.usedPercent),
+                            )
+                        }
+                        val resetText = buildString {
+                            append("重置时间：")
+                            append(formatQuotaResetTime(window.resetsAt))
+                            val status = window.status
+                            if (!status.isNullOrBlank()) {
+                                append(" · 状态：")
+                                append(status)
+                            }
+                        }
+                        Text(
+                            text = resetText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    val error = state.error
+    if (error != null) {
+        Text(
+            text = "查询失败：$error",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    } else if (state.loading && data != null) {
+        Text(
+            text = "正在刷新…",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun quotaUsageColor(usedPercent: Double) =
+    if (usedPercent >= 90.0) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+
+private fun formatQuotaPercent(value: Double): String {
+    val rounded = round(value * 10.0) / 10.0
+    return if (rounded % 1.0 == 0.0) {
+        rounded.toInt().toString()
+    } else {
+        String.format(Locale.US, "%.1f", rounded)
+    }
+}
+
+private fun formatQuotaTimestamp(timestamp: Long): String =
+    SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(timestamp))
+
+private fun formatQuotaResetTime(raw: String?): String {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return "未知"
+    val instant = runCatching { Instant.parse(trimmed) }
+        .recoverCatching { OffsetDateTime.parse(trimmed).toInstant() }
+        .getOrNull()
+        ?: return trimmed
+    return DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault())
+        .withZone(ZoneId.systemDefault())
+        .format(instant)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

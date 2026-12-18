@@ -102,6 +102,7 @@ private class AgentViewModelFactory(private val container: AppContainer) : ViewM
             container.webSearchService,
             container.fetchConfigStore,
             container.webFetchService,
+            container.providerQuotaService,
             container.shareManager,
         ) as T
     }

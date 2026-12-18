@@ -12,6 +12,7 @@ import com.wmobile.agent.data.StorageManager
 import com.wmobile.agent.network.DeepSeekWebFetchService
 import com.wmobile.agent.network.DeepSeekWebSearchService
 import com.wmobile.agent.network.DefaultModelGateway
+import com.wmobile.agent.network.DefaultProviderQuotaService
 import com.wmobile.agent.network.HeadlessWebViewEngine
 import com.wmobile.agent.runtime.DefaultSessionManager
 import com.wmobile.agent.tools.DefaultToolExecutor
@@ -42,6 +43,7 @@ class AgentApplication : Application() {
         val webSearchService = DeepSeekWebSearchService()
         val fetchConfigStore = RoomWebFetchConfigStore(this)
         val webFetchService = DeepSeekWebFetchService()
+        val providerQuotaService = DefaultProviderQuotaService()
         val webViewEngine = HeadlessWebViewEngine()
         val toolExecutor = DefaultToolExecutor(
             this,
@@ -69,6 +71,7 @@ class AgentApplication : Application() {
             webSearchService,
             fetchConfigStore,
             webFetchService,
+            providerQuotaService,
             webViewEngine,
             applicationScope,
         )

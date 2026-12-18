@@ -14,6 +14,8 @@ import com.wmobile.agent.domain.TokenUsage
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.domain.UserMessageDraft
 import com.wmobile.agent.domain.Workspace
+import com.wmobile.agent.domain.cacheHitRate
+import com.wmobile.agent.domain.totalInputTokens
 import com.wmobile.agent.network.ApiMessage
 import com.wmobile.agent.network.ChatEvent
 import com.wmobile.agent.network.ModelGateway
@@ -116,6 +118,25 @@ class DefaultSessionManager(
                 appendSystemError(sessionId, "上下文压缩失败：${friendlyError(t)}")
             }
         }
+
+    override suspend fun getContextUsage(sessionId: String): ContextUsageSnapshot? {
+        val session = repository.getSession(sessionId) ?: return null
+        val model = repository.getModel(session.modelId) ?: return null
+        val provider = repository.getProvider(model.providerId) ?: return null
+        val active = loadActiveMessages(sessionId, session)
+        val latestUsage = active.lastOrNull { message ->
+            message.role == MessageRole.ASSISTANT && message.tokenUsage != null
+        }?.tokenUsage
+        val estimate = estimateContextTokens(session, model, provider, active)
+        return ContextUsageSnapshot(
+            inputTokens = estimate.tokens,
+            contextWindowTokens = if (model.contextWindow > 0) model.contextWindow else 128000,
+            cacheHitTokens = latestUsage?.cacheHitTokens,
+            cacheHitRate = latestUsage?.cacheHitRate,
+            providerBaselineTokens = estimate.baselineUsage?.totalInputTokens,
+            estimated = estimate.baselineUsage == null,
+        )
+    }
 
     override fun stop(sessionId: String) {
         val jobs: List<Job>
@@ -259,6 +280,13 @@ class DefaultSessionManager(
 
                 var stepSucceeded = false
                 var toolCalls: List<ToolCall> = emptyList()
+                val requestFingerprint = buildRequestFingerprint(
+                    provider = provider,
+                    model = model,
+                    tools = tools,
+                    systemPrompt = systemPrompt,
+                    reasoningLevel = activeSession.reasoningLevel,
+                )
                 try {
                     gateway.streamChat(
                         provider = provider,
@@ -291,7 +319,7 @@ class DefaultSessionManager(
                                 stream.flushIfDue(force = true)
                             }
                             is ChatEvent.Usage -> {
-                                stream.setUsage(event.usage)
+                                stream.setUsage(event.usage.copy(requestFingerprint = requestFingerprint))
                                 stream.flushIfDue(force = true)
                             }
                             is ChatEvent.Finished -> Unit
@@ -681,13 +709,8 @@ class DefaultSessionManager(
         val contextWindow = if (model.contextWindow > 0) model.contextWindow else 128000
         val threshold = contextWindow.toDouble() * session.compressionThreshold.toDouble()
         if (threshold <= 0.0) return session
-        val tokens = estimateTokens(
-            messages = active,
-            provider = provider,
-            model = model,
-            toolsPresent = toolExecutor.definitions().isNotEmpty(),
-        )
-        if (tokens.toDouble() <= threshold) return session
+        val estimate = estimateContextTokens(session, model, provider, active)
+        if (estimate.tokens.toDouble() <= threshold) return session
         return try {
             compressInternal(session, model, provider, active)
         } catch (e: CancellationException) {
@@ -1029,11 +1052,96 @@ class DefaultSessionManager(
         return builder.toString()
     }
 
+    private data class EstimatedContext(
+        val tokens: Long,
+        val baselineUsage: TokenUsage?,
+    )
+
+    private suspend fun estimateContextTokens(
+        session: Session,
+        model: ModelConfig,
+        provider: ProviderConfig,
+        active: List<Message>,
+    ): EstimatedContext {
+        val tools = toolExecutor.definitions()
+        val workspace = repository.getWorkspace(session.workspaceId)
+        val systemPrompt = workspace?.let {
+            buildSystemPrompt(it, resolveWorkspaceForSession(it), tools)
+        }.orEmpty()
+        val fingerprint = buildRequestFingerprint(
+            provider = provider,
+            model = model,
+            tools = tools,
+            systemPrompt = systemPrompt,
+            reasoningLevel = session.reasoningLevel,
+        )
+        val latestUsage = active.withIndex().lastOrNull { (_, message) ->
+            message.role == MessageRole.ASSISTANT && message.tokenUsage != null
+        }
+        if (latestUsage != null) {
+            val usage = latestUsage.value.tokenUsage!!
+            if (usage.requestFingerprint == fingerprint) {
+                val suffix = estimateTokens(
+                    messages = active.subList(latestUsage.index, active.size),
+                    provider = provider,
+                    model = model,
+                    toolsPresent = tools.isNotEmpty(),
+                    systemPrompt = "",
+                    tools = emptyList(),
+                    includeRequestOverhead = false,
+                )
+                return EstimatedContext(
+                    tokens = usage.totalInputTokens + suffix,
+                    baselineUsage = usage,
+                )
+            }
+        }
+        return EstimatedContext(
+            tokens = estimateTokens(
+                messages = active,
+                provider = provider,
+                model = model,
+                toolsPresent = tools.isNotEmpty(),
+                systemPrompt = systemPrompt,
+                tools = tools,
+                includeRequestOverhead = true,
+            ),
+            baselineUsage = null,
+        )
+    }
+
+    private fun buildRequestFingerprint(
+        provider: ProviderConfig,
+        model: ModelConfig,
+        tools: List<ToolDefinition>,
+        systemPrompt: String,
+        reasoningLevel: String?,
+    ): String {
+        val canonical = buildString {
+            append(provider.id).append('\u0000')
+            append(provider.protocol.name).append('\u0000')
+            append(provider.baseUrl).append('\u0000')
+            append(model.remoteId).append('\u0000')
+            append(model.supportsImages).append('\u0000')
+            append(reasoningLevel.orEmpty()).append('\u0000')
+            append(systemPrompt).append('\u0000')
+            tools.forEach { tool ->
+                append(tool.name).append('\u0001')
+                append(tool.description).append('\u0001')
+                append(tool.parameters.toString()).append('\u0002')
+            }
+        }
+        return sha256Hex(canonical.toByteArray(Charsets.UTF_8))
+    }
+
     private fun estimateTokens(
         messages: List<Message>,
         provider: ProviderConfig,
         model: ModelConfig,
         toolsPresent: Boolean,
+        systemPrompt: String,
+        tools: List<ToolDefinition>,
+        includeRequestOverhead: Boolean,
     ): Long {
         var cjk = 0L
         var other = 0L
@@ -1059,6 +1167,16 @@ class DefaultSessionManager(
             model = model,
             toolsPresent = toolsPresent,
         )
+        if (includeRequestOverhead) {
+            count(systemPrompt)
+            tools.forEach { tool ->
+                count(tool.name)
+                count(tool.description)
+                count(tool.parameters.toString())
+                extra += 16
+            }
+            extra += 256
+        }
         messages.forEach { message ->
             count(message.content)
             if (message.role == MessageRole.ASSISTANT) {
@@ -1100,16 +1218,16 @@ class DefaultSessionManager(
             count(message.toolArguments)
             message.attachments.forEach { attachment ->
                 if (attachment.kind == AttachmentKind.IMAGE) {
-                    extra += 350
+                    extra += 1500
                 } else {
                     count(attachment.displayName)
                     count(attachment.path)
                     count(attachment.textContent)
                 }
             }
-            extra += 8
+            extra += 16
         }
-        val estimated = cjk * 1.6 + other / 3.0 + extra
+        val estimated = (cjk * 1.8 + other / 2.5 + extra) * 1.1
         return ceil(estimated).toLong().coerceAtLeast(1)
     }
 

@@ -104,7 +104,20 @@ data class TokenUsage(
     val cacheHitTokens: Long = 0,
     val cacheMissTokens: Long = 0,
     val cacheWriteTokens: Long = 0,
+    val requestFingerprint: String? = null,
 )
+
+val TokenUsage.totalInputTokens: Long
+    get() = maxOf(inputTokens, cacheHitTokens + cacheMissTokens + cacheWriteTokens)
+
+val TokenUsage.cacheHitRate: Double?
+    get() {
+        val total = totalInputTokens
+        if (total <= 0L || (cacheHitTokens == 0L && cacheMissTokens == 0L && cacheWriteTokens == 0L)) {
+            return null
+        }
+        return cacheHitTokens.toDouble() / total.toDouble()
+    }
 
 @Serializable
 data class ToolCall(

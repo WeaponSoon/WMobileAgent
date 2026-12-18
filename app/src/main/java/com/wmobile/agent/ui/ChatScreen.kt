@@ -88,6 +88,8 @@ import com.wmobile.agent.domain.MessageStatus
 import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.TokenUsage
 import com.wmobile.agent.domain.ToolCall
+import com.wmobile.agent.domain.cacheHitRate
+import com.wmobile.agent.domain.totalInputTokens
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -110,6 +112,7 @@ fun ChatScreen(
     val composerAttachments by viewModel.composerAttachments.collectAsStateWithLifecycle()
     val isImporting by viewModel.isImportingAttachments.collectAsStateWithLifecycle()
     val pendingTextImport by viewModel.pendingTextImport.collectAsStateWithLifecycle()
+    val contextUsage by viewModel.contextUsage.collectAsStateWithLifecycle()
 
     val session = sessions.firstOrNull { it.id == sessionId }
     if (session == null) {
@@ -156,6 +159,16 @@ fun ChatScreen(
                 viewModel.onFilesPicked(picked)
             }
         }
+    }
+
+    LaunchedEffect(
+        sessionId,
+        session.modelId,
+        session.contextStartMessageId,
+        messages.size,
+        messages.lastOrNull()?.status,
+    ) {
+        viewModel.refreshContextUsage(sessionId)
     }
 
     CompositionLocalProvider(LocalMarkdownLinkHandler provides markdownLinkHandler) {
@@ -241,6 +254,52 @@ fun ChatScreen(
                         Text("生成标题")
                     }
                 }
+            }
+        }
+
+        contextUsage?.let { usage ->
+            val ratio = if (usage.contextWindowTokens > 0) {
+                usage.inputTokens.toDouble() / usage.contextWindowTokens.toDouble()
+            } else {
+                0.0
+            }
+            Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = buildString {
+                            append("上下文 ")
+                            append(usage.inputTokens)
+                            append(" / ")
+                            append(usage.contextWindowTokens)
+                            append(" · ")
+                            append(formatPercent(ratio))
+                            append(
+                                when {
+                                    usage.providerBaselineTokens != null -> " · 供应商+增量估算"
+                                    usage.estimated -> " · 估算"
+                                    else -> " · 供应商"
+                                },
+                            )
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    usage.cacheHitRate?.let { hitRate ->
+                        Text(
+                            text = "缓存命中率 ${formatPercent(hitRate)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                LinearProgressIndicator(
+                    progress = { ratio.toFloat().coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
 
@@ -902,12 +961,16 @@ private fun SystemBubble(message: Message) {
     }
 }
 
+private fun formatPercent(ratio: Double): String = "%.1f%%".format((ratio * 100).coerceIn(0.0, 100.0))
+
 @Composable
 private fun TokenUsageCacheStats(usage: TokenUsage) {
     val parts = buildList {
         if (usage.cacheHitTokens > 0L) add("缓存命中 ${usage.cacheHitTokens}")
         if (usage.cacheWriteTokens > 0L) add("缓存写入 ${usage.cacheWriteTokens}")
         if (usage.cacheMissTokens > 0L) add("缓存未命中 ${usage.cacheMissTokens}")
+        usage.cacheHitRate?.let { rate -> add("命中率 ${formatPercent(rate)}") }
+        if (usage.totalInputTokens > 0L) add("输入 ${usage.totalInputTokens}")
     }
     if (parts.isNotEmpty()) {
         Text(

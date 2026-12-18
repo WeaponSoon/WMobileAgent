@@ -8,6 +8,7 @@ import com.wmobile.agent.domain.WebFetchConfigStore
 import com.wmobile.agent.domain.WebSearchConfigStore
 import com.wmobile.agent.network.HeadlessWebViewEngine
 import com.wmobile.agent.network.ModelGateway
+import com.wmobile.agent.network.ProviderQuotaService
 import com.wmobile.agent.network.WebFetchService
 import com.wmobile.agent.network.WebSearchService
 import com.wmobile.agent.runtime.SessionManager
@@ -24,6 +25,7 @@ data class AppContainer(
     val webSearchService: WebSearchService,
     val fetchConfigStore: WebFetchConfigStore,
     val webFetchService: WebFetchService,
+    val providerQuotaService: ProviderQuotaService,
     val webViewEngine: HeadlessWebViewEngine,
     val applicationScope: CoroutineScope,
 )

@@ -16,6 +16,9 @@ import com.wmobile.agent.domain.DiscoveredModel
 import com.wmobile.agent.domain.Message
 import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.ProviderConfig
+import com.wmobile.agent.domain.ProviderQuotaData
+import com.wmobile.agent.domain.ProviderQuotaKind
+import com.wmobile.agent.domain.ProviderQuotaResult
 import com.wmobile.agent.domain.ProviderTemplates
 import com.wmobile.agent.domain.Session
 import com.wmobile.agent.domain.UserMessageDraft
@@ -29,10 +32,12 @@ import com.wmobile.agent.domain.WebSearchConfigStatus
 import com.wmobile.agent.domain.WebSearchConfigStore
 import com.wmobile.agent.domain.isValidHttpUrl
 import com.wmobile.agent.network.ModelGateway
+import com.wmobile.agent.network.ProviderQuotaService
 import com.wmobile.agent.network.WebFetchCallResult
 import com.wmobile.agent.network.WebFetchService
 import com.wmobile.agent.network.WebSearchCallResult
 import com.wmobile.agent.network.WebSearchService
+import com.wmobile.agent.runtime.ContextUsageSnapshot
 import com.wmobile.agent.runtime.SessionManager
 import com.wmobile.agent.runtime.TitleGenerationEvent
 import com.wmobile.agent.data.FileBrowserRepository
@@ -47,6 +52,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -68,6 +74,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -128,6 +136,20 @@ data class WebFetchConfigUiState(
     val keyError: String? = null,
 )
 
+data class ProviderQuotaUiState(
+    val loading: Boolean = false,
+    val data: ProviderQuotaData? = null,
+    val error: String? = null,
+    val updatedAt: Long? = null,
+)
+
+private data class QuotaCacheEntry(
+    val fingerprint: String,
+    val result: ProviderQuotaResult,
+    val fetchedAt: Long,
+    var lastManualAttemptAt: Long = 0L,
+)
+
 sealed interface WebFetchTestState {
     data object Idle : WebFetchTestState
     data object Running : WebFetchTestState
@@ -178,6 +200,7 @@ class AgentViewModel(
     private val webSearchService: WebSearchService,
     private val fetchConfigStore: WebFetchConfigStore,
     private val webFetchService: WebFetchService,
+    private val providerQuotaService: ProviderQuotaService,
     private val shareManager: ShareManager,
 ) : ViewModel() {
 
@@ -246,6 +269,9 @@ class AgentViewModel(
 
     private val _selectedSessionId = MutableStateFlow<String?>(null)
     val selectedSessionId: StateFlow<String?> = _selectedSessionId.asStateFlow()
+    private val _contextUsage = MutableStateFlow<ContextUsageSnapshot?>(null)
+    val contextUsage: StateFlow<ContextUsageSnapshot?> = _contextUsage.asStateFlow()
+    private var contextUsageJob: Job? = null
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val messages: StateFlow<List<Message>> =
@@ -359,6 +385,14 @@ class AgentViewModel(
 
     private val _webFetchTestState = MutableStateFlow<WebFetchTestState>(WebFetchTestState.Idle)
     val webFetchTestState: StateFlow<WebFetchTestState> = _webFetchTestState.asStateFlow()
+
+    private val _providerQuotas = MutableStateFlow<Map<String, ProviderQuotaUiState>>(emptyMap())
+    val providerQuotas: StateFlow<Map<String, ProviderQuotaUiState>> = _providerQuotas.asStateFlow()
+    private val quotaCache = mutableMapOf<String, QuotaCacheEntry>()
+    private val quotaJobs = mutableMapOf<String, Job>()
+    private val quotaJobFingerprints = mutableMapOf<String, String>()
+    private var quotaPollingJob: Job? = null
+    private var quotaVisible = false
 
     private val _fileBrowserSession = MutableStateFlow<FileBrowserSession?>(null)
     val fileBrowserSession: StateFlow<FileBrowserSession?> = _fileBrowserSession.asStateFlow()
@@ -649,6 +683,17 @@ class AgentViewModel(
     // endregion
 
     // region Sessions
+
+    fun refreshContextUsage(sessionId: String) {
+        contextUsageJob?.cancel()
+        _contextUsage.value = null
+        contextUsageJob = viewModelScope.launch {
+            val usage = sessionManager.getContextUsage(sessionId)
+            if (_selectedSessionId.value == sessionId) {
+                _contextUsage.value = usage
+            }
+        }
+    }
 
     fun selectSession(sessionId: String?) {
         val current = _selectedSessionId.value
@@ -2218,4 +2263,185 @@ class AgentViewModel(
     }
 
     // endregion
+
+    // region Provider quotas
+
+    fun setProviderQuotaVisible(visible: Boolean) {
+        if (quotaVisible == visible) return
+        quotaVisible = visible
+        quotaPollingJob?.cancel()
+        quotaPollingJob = null
+        if (!visible) {
+            quotaJobs.values.forEach { it.cancel() }
+            quotaJobs.clear()
+            quotaJobFingerprints.clear()
+            _providerQuotas.update { map ->
+                map.mapValues { (_, state) ->
+                    if (state.loading) state.copy(loading = false) else state
+                }
+            }
+            return
+        }
+        quotaPollingJob = viewModelScope.launch {
+            launch {
+                providers.collect { list ->
+                    syncProviderQuotas(list)
+                }
+            }
+            while (isActive) {
+                val now = System.currentTimeMillis()
+                val supported = providers.value.filter {
+                    ProviderQuotaKind.fromProviderId(it.id) != null
+                }
+                var nextWake = now + QUOTA_REFRESH_INTERVAL_MS
+                supported.forEach { provider ->
+                    val fp = quotaFingerprint(provider)
+                    val cached = quotaCache[provider.id]
+                    if (cached == null || cached.fingerprint != fp) {
+                        maybeRefreshProviderQuota(provider, manual = false)
+                        nextWake = minOf(nextWake, now + QUOTA_REFRESH_INTERVAL_MS)
+                    } else {
+                        val dueAt = cached.fetchedAt + QUOTA_CACHE_MS
+                        if (dueAt <= now) {
+                            maybeRefreshProviderQuota(provider, manual = false)
+                            nextWake = minOf(nextWake, now + QUOTA_REFRESH_INTERVAL_MS)
+                        } else {
+                            nextWake = minOf(nextWake, dueAt)
+                        }
+                    }
+                }
+                delay((nextWake - System.currentTimeMillis()).coerceAtLeast(1000L))
+            }
+        }
+    }
+
+    fun refreshProviderQuota(providerId: String) {
+        if (!quotaVisible) return
+        val provider = providers.value.firstOrNull { it.id == providerId } ?: return
+        maybeRefreshProviderQuota(provider, manual = true)
+    }
+
+    private fun syncProviderQuotas(list: List<ProviderConfig>) {
+        val supported = list.filter { ProviderQuotaKind.fromProviderId(it.id) != null }
+        val supportedIds = supported.map { it.id }.toSet()
+        quotaCache.keys.retainAll(supportedIds)
+        quotaJobs.keys.filter { it !in supportedIds }.forEach { id ->
+            quotaJobs.remove(id)?.cancel()
+            quotaJobFingerprints.remove(id)
+        }
+        _providerQuotas.update { current ->
+            if (current.keys.all { it in supportedIds }) current else current.filterKeys { it in supportedIds }
+        }
+        supported.forEach { provider ->
+            val fp = quotaFingerprint(provider)
+            val cached = quotaCache[provider.id]
+            if (cached != null && cached.fingerprint != fp) {
+                quotaCache.remove(provider.id)
+                _providerQuotas.update { it + (provider.id to ProviderQuotaUiState()) }
+            }
+            val activeJob = quotaJobs[provider.id]
+            if (activeJob?.isActive == true && quotaJobFingerprints[provider.id] != fp) {
+                activeJob.cancel()
+                quotaJobs.remove(provider.id)
+                quotaJobFingerprints.remove(provider.id)
+            }
+            maybeRefreshProviderQuota(provider, manual = false)
+        }
+    }
+
+    private fun maybeRefreshProviderQuota(provider: ProviderConfig, manual: Boolean) {
+        if (!quotaVisible) return
+        if (ProviderQuotaKind.fromProviderId(provider.id) == null) return
+        val now = System.currentTimeMillis()
+        val fp = quotaFingerprint(provider)
+        val cached = quotaCache[provider.id]
+        if (cached != null && cached.fingerprint != fp) {
+            quotaCache.remove(provider.id)
+            _providerQuotas.update { it + (provider.id to ProviderQuotaUiState()) }
+        }
+        val currentCache = quotaCache[provider.id]
+        if (!manual && currentCache != null && now - currentCache.fetchedAt < QUOTA_CACHE_MS) {
+            return
+        }
+        if (manual) {
+            if (currentCache != null && now - currentCache.lastManualAttemptAt < QUOTA_MANUAL_DEBOUNCE_MS) {
+                return
+            }
+            currentCache?.lastManualAttemptAt = now
+        }
+        if (quotaJobs[provider.id]?.isActive == true) return
+        _providerQuotas.update { map ->
+            val existing = map[provider.id] ?: ProviderQuotaUiState()
+            map + (provider.id to existing.copy(loading = true))
+        }
+        var job: Job? = null
+        job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = try {
+                    providerQuotaService.query(provider)
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    ProviderQuotaResult.Failure("额度查询失败：${t.message ?: "未知错误"}")
+                }
+                val fetchedAt = System.currentTimeMillis()
+                val latest = providers.value.firstOrNull { it.id == provider.id }
+                if (latest == null || quotaFingerprint(latest) != fp) {
+                    return@launch
+                }
+                quotaCache[provider.id] = QuotaCacheEntry(
+                    fingerprint = fp,
+                    result = result,
+                    fetchedAt = fetchedAt,
+                    lastManualAttemptAt = if (manual) fetchedAt else currentCache?.lastManualAttemptAt ?: 0L,
+                )
+                _providerQuotas.update { map ->
+                    val existing = map[provider.id] ?: ProviderQuotaUiState()
+                    val updated = when (result) {
+                        is ProviderQuotaResult.Success -> existing.copy(
+                            loading = false,
+                            data = result.data,
+                            error = null,
+                            updatedAt = fetchedAt,
+                        )
+
+                        is ProviderQuotaResult.Failure -> existing.copy(
+                            loading = false,
+                            error = result.message,
+                            updatedAt = fetchedAt,
+                        )
+                    }
+                    map + (provider.id to updated)
+                }
+            } finally {
+                val current = job
+                if (current != null && quotaJobs[provider.id] === current) {
+                    quotaJobs.remove(provider.id)
+                    quotaJobFingerprints.remove(provider.id)
+                }
+            }
+        }
+        quotaJobs[provider.id] = job
+        quotaJobFingerprints[provider.id] = fp
+        job.start()
+    }
+
+    private fun quotaFingerprint(provider: ProviderConfig): String {
+        val headers = provider.headers.toSortedMap().entries
+            .joinToString(";") { "${it.key}=${it.value}" }
+        return listOf(
+            provider.apiKey.trim(),
+            provider.baseUrl.trim(),
+            provider.modelsUrl.trim(),
+            provider.userAgent.trim(),
+            headers,
+        ).joinToString("\u0000")
+    }
+
+    // endregion
+
+    companion object {
+        private const val QUOTA_CACHE_MS = 90_000L
+        private const val QUOTA_REFRESH_INTERVAL_MS = 90_000L
+        private const val QUOTA_MANUAL_DEBOUNCE_MS = 5_000L
+    }
 }
