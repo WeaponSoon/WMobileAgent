@@ -594,6 +594,9 @@ private fun MessageList(
         }
     }
 
+    var previewSelection by remember(sessionId) { mutableStateOf<ImagePreviewKey?>(null) }
+    val imageItems = remember(messages) { buildImagePreviewItems(messages) }
+
     if (messages.isEmpty()) {
         Column(
             modifier = modifier
@@ -635,13 +638,26 @@ private fun MessageList(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(messages, key = { messageKey(it) }) { message ->
-                MessageBubble(message = message)
+                MessageBubble(
+                    message = message,
+                    onImageClick = { attachmentIndex ->
+                        previewSelection = ImagePreviewKey(messageKey(message), attachmentIndex)
+                    },
+                )
             }
         }
     }
+
+    previewSelection?.let { selection ->
+        ImagePreviewDialog(
+            items = imageItems,
+            initialKey = selection,
+            onDismiss = { previewSelection = null },
+        )
+    }
 }
 
-private fun messageKey(message: Message): String {
+internal fun messageKey(message: Message): String {
     return if (message.id != 0L) {
         "msg-${message.id}"
     } else {
@@ -650,19 +666,19 @@ private fun messageKey(message: Message): String {
 }
 
 @Composable
-private fun MessageBubble(message: Message) {
+private fun MessageBubble(message: Message, onImageClick: (Int) -> Unit) {
     when (message.role) {
-        MessageRole.USER -> UserBubble(message)
-        MessageRole.ASSISTANT -> AssistantBubble(message)
-        MessageRole.TOOL -> ToolResultBubble(message)
-        MessageRole.SYSTEM -> SystemBubble(message)
-        MessageRole.SUMMARY -> SummaryBubble(message)
-        MessageRole.REMINDER -> ReminderBubble(message)
+        MessageRole.USER -> UserBubble(message, onImageClick)
+        MessageRole.ASSISTANT -> AssistantBubble(message, onImageClick)
+        MessageRole.TOOL -> ToolResultBubble(message, onImageClick)
+        MessageRole.SYSTEM -> SystemBubble(message, onImageClick)
+        MessageRole.SUMMARY -> SummaryBubble(message, onImageClick)
+        MessageRole.REMINDER -> ReminderBubble(message, onImageClick)
     }
 }
 
 @Composable
-private fun UserBubble(message: Message) {
+private fun UserBubble(message: Message, onImageClick: (Int) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End,
@@ -681,6 +697,7 @@ private fun UserBubble(message: Message) {
                     AttachmentGallery(
                         attachments = message.attachments,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
+                        onImageClick = onImageClick,
                     )
                 }
                 if (message.content.isNotBlank()) {
@@ -695,7 +712,7 @@ private fun UserBubble(message: Message) {
 }
 
 @Composable
-private fun AssistantBubble(message: Message) {
+private fun AssistantBubble(message: Message, onImageClick: (Int) -> Unit) {
     val stateKey = if (message.id != 0L) message.id else message.createdAt
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -723,6 +740,7 @@ private fun AssistantBubble(message: Message) {
                     AttachmentGallery(
                         attachments = message.attachments,
                         contentColor = MaterialTheme.colorScheme.onSurface,
+                        onImageClick = onImageClick,
                     )
                 }
                 if (message.content.isNotBlank()) {
@@ -929,7 +947,7 @@ private fun ToolCallCard(
 }
 
 @Composable
-private fun ToolResultBubble(message: Message) {
+private fun ToolResultBubble(message: Message, onImageClick: (Int) -> Unit) {
     val stateKey = if (message.id != 0L) message.id else message.createdAt
     var expanded by rememberSaveable(stateKey, "tool-result") { mutableStateOf(false) }
     Row(modifier = Modifier.fillMaxWidth()) {
@@ -979,6 +997,17 @@ private fun ToolResultBubble(message: Message) {
                 }
                 if (expanded) {
                     HorizontalDivider()
+                    if (message.attachments.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            AttachmentGallery(
+                                attachments = message.attachments,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                onImageClick = onImageClick,
+                            )
+                        }
+                    }
                     SelectionContainer {
                         Text(
                             text = message.content.ifBlank { "（空结果）" },
@@ -997,7 +1026,7 @@ private fun ToolResultBubble(message: Message) {
 }
 
 @Composable
-private fun SystemBubble(message: Message) {
+private fun SystemBubble(message: Message, onImageClick: (Int) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Center,
@@ -1015,6 +1044,13 @@ private fun SystemBubble(message: Message) {
                     text = "系统",
                     style = MaterialTheme.typography.labelSmall,
                 )
+                if (message.attachments.isNotEmpty()) {
+                    AttachmentGallery(
+                        attachments = message.attachments,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        onImageClick = onImageClick,
+                    )
+                }
                 if (message.content.isNotBlank()) {
                     MarkdownText(
                         content = message.content,
@@ -1047,7 +1083,7 @@ private fun TokenUsageCacheStats(usage: TokenUsage) {
 }
 
 @Composable
-private fun ReminderBubble(message: Message) {
+private fun ReminderBubble(message: Message, onImageClick: (Int) -> Unit) {
     Row(modifier = Modifier.fillMaxWidth()) {
         Surface(
             shape = RoundedCornerShape(10.dp),
@@ -1064,6 +1100,13 @@ private fun ReminderBubble(message: Message) {
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Medium,
                 )
+                if (message.attachments.isNotEmpty()) {
+                    AttachmentGallery(
+                        attachments = message.attachments,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        onImageClick = onImageClick,
+                    )
+                }
                 if (message.content.isNotBlank()) {
                     MarkdownText(
                         content = message.content,
@@ -1076,7 +1119,7 @@ private fun ReminderBubble(message: Message) {
 }
 
 @Composable
-private fun SummaryBubble(message: Message) {
+private fun SummaryBubble(message: Message, onImageClick: (Int) -> Unit) {
     Row(modifier = Modifier.fillMaxWidth()) {
         Surface(
             shape = RoundedCornerShape(12.dp),
@@ -1093,6 +1136,13 @@ private fun SummaryBubble(message: Message) {
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Medium,
                 )
+                if (message.attachments.isNotEmpty()) {
+                    AttachmentGallery(
+                        attachments = message.attachments,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        onImageClick = onImageClick,
+                    )
+                }
                 MarkdownText(
                     content = message.content,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1106,9 +1156,10 @@ private fun SummaryBubble(message: Message) {
 private fun AttachmentGallery(
     attachments: List<Attachment>,
     contentColor: androidx.compose.ui.graphics.Color,
+    onImageClick: (Int) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        attachments.forEach { attachment ->
+        attachments.forEachIndexed { index, attachment ->
             when (attachment.kind) {
                 AttachmentKind.IMAGE -> {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1118,7 +1169,8 @@ private fun AttachmentGallery(
                             modifier = Modifier
                                 .widthIn(max = 240.dp)
                                 .heightIn(max = 240.dp)
-                                .clip(RoundedCornerShape(8.dp)),
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onImageClick(index) },
                             loading = {
                                 Box(
                                     modifier = Modifier.size(120.dp),
@@ -1273,7 +1325,7 @@ private fun ComposerAttachmentChip(
 }
 
 @Composable
-private fun attachmentModel(attachment: Attachment): Any {
+internal fun attachmentModel(attachment: Attachment): Any {
     return remember(attachment.path) {
         if (attachment.path.startsWith("content://") || attachment.path.startsWith("file://")) {
             Uri.parse(attachment.path)
