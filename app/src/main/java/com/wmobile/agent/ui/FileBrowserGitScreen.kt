@@ -1,6 +1,7 @@
 package com.wmobile.agent.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -41,6 +44,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.Alignment
+import com.wmobile.agent.command.GitCommandParser
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -55,6 +60,9 @@ internal fun FileBrowserGitScreen(
     var busy by remember { mutableStateOf(false) }
     var commitMessage by rememberSaveable { mutableStateOf("") }
     var lastAction by remember { mutableStateOf<String?>(null) }
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    var customCommand by rememberSaveable { mutableStateOf("") }
+    var customError by remember { mutableStateOf<String?>(null) }
 
     fun runGit(label: String, args: List<String>, clearCommitOnSuccess: Boolean = false) {
         if (busy) return
@@ -214,6 +222,94 @@ internal fun FileBrowserGitScreen(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 ) {
                     Text("提交")
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { advancedExpanded = !advancedExpanded },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "高级选项：手动输入 Git 命令",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (advancedExpanded) "收起高级选项" else "展开高级选项",
+                    )
+                }
+            }
+            if (advancedExpanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "无需输入开头的 git；支持单双引号，不经过 shell（管道/重定向/通配符不会展开）。" +
+                            "例如：log --oneline -n 10 或 commit -m \"update\"",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = customCommand,
+                        onValueChange = {
+                            customCommand = it
+                            customError = null
+                        },
+                        label = { Text("Git 命令") },
+                        placeholder = { Text("status --short") },
+                        singleLine = false,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val error = customError
+                    if (error != null) {
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                try {
+                                    val args = GitCommandParser.parse(customCommand)
+                                    customError = null
+                                    runGit("git ${args.joinToString(" ")}", args)
+                                } catch (t: IllegalArgumentException) {
+                                    customError = t.message ?: "Git 命令无效"
+                                }
+                            },
+                            enabled = !busy && customCommand.isNotBlank(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            Text("运行命令")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                customCommand = ""
+                                customError = null
+                            },
+                            enabled = !busy && customCommand.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            Text("清空")
+                        }
+                    }
                 }
             }
 
