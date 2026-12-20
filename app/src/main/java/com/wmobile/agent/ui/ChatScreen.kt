@@ -48,6 +48,8 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -94,6 +96,8 @@ import com.wmobile.agent.domain.MessageRole
 import com.wmobile.agent.domain.MessageStatus
 import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.TokenUsage
+import com.wmobile.agent.command.BackgroundTaskInfo
+import com.wmobile.agent.command.BackgroundTaskStatus
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.domain.cacheHitRate
 import com.wmobile.agent.domain.totalInputTokens
@@ -120,6 +124,7 @@ fun ChatScreen(
     val isImporting by viewModel.isImportingAttachments.collectAsStateWithLifecycle()
     val pendingTextImport by viewModel.pendingTextImport.collectAsStateWithLifecycle()
     val contextUsage by viewModel.contextUsage.collectAsStateWithLifecycle()
+    val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
 
     val session = sessions.firstOrNull { it.id == sessionId }
     if (session == null) {
@@ -148,6 +153,11 @@ fun ChatScreen(
     val isActive = sessionId in activeSessionIds
     val isGeneratingTitle = sessionId in titleGenerationSessionIds
     val isArchived = session.archived
+    val sessionBackgroundTasks = remember(backgroundTasks, sessionId) {
+        backgroundTasks.filter { it.sessionId == sessionId }
+    }
+    var showBackgroundTaskPanel by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var sessionKillTarget by remember { mutableStateOf<BackgroundTaskInfo?>(null) }
     var showEditDialog by rememberSaveable(sessionId) { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -234,6 +244,26 @@ fun ChatScreen(
                 }
             },
             actions = {
+                IconButton(onClick = { showBackgroundTaskPanel = !showBackgroundTaskPanel }) {
+                    val runningCount = sessionBackgroundTasks.count { it.status == BackgroundTaskStatus.RUNNING }
+                    val badgeText = when {
+                        runningCount > 0 -> runningCount.toString()
+                        sessionBackgroundTasks.isNotEmpty() -> sessionBackgroundTasks.size.toString()
+                        else -> null
+                    }
+                    BadgedBox(
+                        badge = {
+                            if (badgeText != null) {
+                                Badge { Text(badgeText) }
+                            }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Build,
+                            contentDescription = if (showBackgroundTaskPanel) "收起本会话后台任务" else "查看本会话后台任务",
+                        )
+                    }
+                }
                 if (!isArchived) {
                     IconButton(onClick = { showEditDialog = true }) {
                         Icon(Icons.Default.Edit, contentDescription = "编辑会话设置")
@@ -355,6 +385,60 @@ fun ChatScreen(
                     }
                 }
             }
+        }
+
+        if (showBackgroundTaskPanel) {
+            val runningCount = sessionBackgroundTasks.count { it.status == BackgroundTaskStatus.RUNNING }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "本会话后台任务（运行中 $runningCount · 共 ${sessionBackgroundTasks.size}）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { showBackgroundTaskPanel = false },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text("收起")
+                        }
+                    }
+                    if (sessionBackgroundTasks.isEmpty()) {
+                        Text(
+                            text = "本会话暂无后台任务",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    } else {
+                        sessionBackgroundTasks.forEach { task ->
+                            key(task.id) {
+                                BackgroundTaskCard(
+                                    task = task,
+                                    viewModel = viewModel,
+                                    onKill = { sessionKillTarget = task },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider()
         }
 
         MessageList(
@@ -537,6 +621,17 @@ fun ChatScreen(
                         Text("加入内容")
                     }
                 }
+            },
+        )
+    }
+    val taskToKill = sessionKillTarget
+    if (taskToKill != null) {
+        BackgroundTaskKillDialog(
+            task = taskToKill,
+            onDismiss = { sessionKillTarget = null },
+            onConfirm = {
+                viewModel.killBackgroundTask(taskToKill.id)
+                sessionKillTarget = null
             },
         )
     }

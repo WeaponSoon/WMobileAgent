@@ -180,36 +180,47 @@ internal fun BackgroundTasksScreen(
 
     val target = killTarget
     if (target != null) {
-        AlertDialog(
-            onDismissRequest = { killTarget = null },
-            title = { Text("结束后台任务") },
-            text = {
-                Text(
-                    "确定结束后台任务 ${target.id}（${target.description}）吗？\n" +
-                        "会立即终止该任务及其全部子进程。"
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.killBackgroundTask(target.id)
-                        killTarget = null
-                    },
-                ) {
-                    Text("结束任务")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { killTarget = null }) {
-                    Text("取消")
-                }
+        BackgroundTaskKillDialog(
+            task = target,
+            onDismiss = { killTarget = null },
+            onConfirm = {
+                viewModel.killBackgroundTask(target.id)
+                killTarget = null
             },
         )
     }
 }
 
 @Composable
-private fun BackgroundTaskCard(
+internal fun BackgroundTaskKillDialog(
+    task: BackgroundTaskInfo,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("结束后台任务") },
+        text = {
+            Text(
+                "确定结束后台任务 ${task.id}（${task.description}）吗？\n" +
+                    "会立即终止该任务及其全部子进程。"
+            )
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text("结束任务")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
+}
+
+@Composable
+internal fun BackgroundTaskCard(
     task: BackgroundTaskInfo,
     viewModel: AgentViewModel,
     onKill: () -> Unit,
