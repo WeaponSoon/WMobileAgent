@@ -4,6 +4,7 @@ import com.wmobile.agent.domain.ApiProtocol
 import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
 import com.wmobile.agent.domain.DiscoveredModel
+import com.wmobile.agent.domain.EndpointSecurityPolicy
 import com.wmobile.agent.domain.MessageRole
 import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.ProviderConfig
@@ -56,6 +57,10 @@ class DefaultModelGateway(
 
     override suspend fun listModels(provider: ProviderConfig): List<DiscoveredModel> {
         val url = provider.modelsUrl.ifBlank { provider.baseUrl.trimEnd('/') + "/models" }
+        EndpointSecurityPolicy.validateProviderEndpoint(url, provider.allowCleartext)?.let { error ->
+            throw ModelGatewayException(error)
+        }
+        val effectiveClient = clientFor(provider, url)
         val request = try {
             val builder = Request.Builder().url(url).get()
             applyHeaders(builder, provider, sessionId = "")
@@ -65,7 +70,7 @@ class DefaultModelGateway(
         }
 
         val response = try {
-            client.newCall(request).await()
+            effectiveClient.newCall(request).await()
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -119,6 +124,11 @@ class DefaultModelGateway(
         sessionId: String,
         reasoningLevel: String?,
     ): Flow<ChatEvent> = callbackFlow {
+        EndpointSecurityPolicy.validateProviderEndpoint(provider.baseUrl, provider.allowCleartext)?.let { error ->
+            close(ModelGatewayException(error))
+            return@callbackFlow
+        }
+        val effectiveClient = clientFor(provider, provider.baseUrl)
         val request = try {
             buildChatRequest(provider, model, messages, tools, sessionId, reasoningLevel)
         } catch (t: Throwable) {
@@ -186,9 +196,17 @@ class DefaultModelGateway(
             }
         }
 
-        val source = EventSources.createFactory(client).newEventSource(request, listener)
+        val source = EventSources.createFactory(effectiveClient).newEventSource(request, listener)
         awaitClose { source.cancel() }
     }.buffer(Channel.UNLIMITED)
+
+    private fun clientFor(provider: ProviderConfig, url: String): OkHttpClient {
+        val restrictDns = url.trim().startsWith("http://", ignoreCase = true)
+        return client.withProviderEndpointPolicy(
+            allowCleartext = provider.allowCleartext,
+            restrictDns = restrictDns,
+        )
+    }
 
     private fun buildChatRequest(
         provider: ProviderConfig,

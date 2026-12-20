@@ -3,6 +3,7 @@ package com.wmobile.agent.tools
 import com.wmobile.agent.domain.WebSearchConfigStatus
 import com.wmobile.agent.domain.WebSearchConfigStore
 import com.wmobile.agent.domain.WebSearchResultItem
+import com.wmobile.agent.domain.EndpointSecurityPolicy
 import com.wmobile.agent.domain.isValidHttpUrl
 import com.wmobile.agent.network.WebSearchCallResult
 import com.wmobile.agent.network.WebSearchService
@@ -78,6 +79,9 @@ class WebSearchTool(
                 "网页搜索 API 地址无效：请前往“设置→网页搜索”填写有效的 http/https 地址。",
                 isError = true,
             )
+        }
+        EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(config.baseUrl)?.let { error ->
+            return@runIoTool ToolResult("网页搜索 API 地址无效：$error。", isError = true)
         }
 
         when (

@@ -1,8 +1,6 @@
 package com.wmobile.agent
 
 import android.app.Application
-import com.chaquo.python.Python
-import com.chaquo.python.android.AndroidPlatform
 import com.wmobile.agent.data.FileBrowserRepository
 import com.wmobile.agent.data.RoomAgentRepository
 import com.wmobile.agent.data.RoomWebFetchConfigStore
@@ -30,9 +28,6 @@ class AgentApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        if (!Python.isStarted()) {
-            Python.start(AndroidPlatform(this))
-        }
         val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val storageManager = StorageManager(this)
         val shareManager = ShareManager(this)

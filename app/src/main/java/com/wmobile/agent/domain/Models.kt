@@ -15,6 +15,7 @@ data class ProviderConfig(
     val apiKey: String = "",
     val headers: Map<String, String> = emptyMap(),
     val userAgent: String = "WMobileAgent/1.0",
+    val allowCleartext: Boolean = false,
 )
 
 @Serializable

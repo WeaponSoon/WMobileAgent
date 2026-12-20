@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wmobile.agent.domain.ApiProtocol
 import com.wmobile.agent.domain.DiscoveredModel
+import com.wmobile.agent.domain.EndpointSecurityPolicy
 import com.wmobile.agent.domain.FontScalePreference
 import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.DEFAULT_DEEPSEEK_FETCH_BASE_URL
@@ -78,7 +79,6 @@ import com.wmobile.agent.domain.ProviderQuotaData
 import com.wmobile.agent.domain.ProviderQuotaKind
 import com.wmobile.agent.domain.ProviderTemplates
 import com.wmobile.agent.domain.ToolStepLimit
-import com.wmobile.agent.domain.isValidHttpUrl
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -807,11 +807,11 @@ private fun WebSearchCard(
         state.keyError != null -> "API Key 读取失败，请重新填写"
         !state.enabled -> "未启用"
         state.apiKey.isBlank() -> "未配置 API Key"
-        !isValidHttpUrl(state.baseUrl) -> "API 地址无效"
+        EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(state.baseUrl) != null -> "API 地址无效"
         else -> "已启用 · DeepSeek"
     }
     val statusColor = when {
-        state.loading || !state.enabled || state.apiKey.isBlank() || state.keyError != null || !isValidHttpUrl(state.baseUrl) ->
+        state.loading || !state.enabled || state.apiKey.isBlank() || state.keyError != null || EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(state.baseUrl) != null ->
             MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.primary
     }
@@ -866,11 +866,11 @@ private fun WebFetchCard(
         state.keyError != null -> "API Key 读取失败，请重新填写"
         !state.enabled -> "未启用"
         state.apiKey.isBlank() -> "未配置 API Key"
-        !isValidHttpUrl(state.baseUrl) -> "API 地址无效"
+        EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(state.baseUrl) != null -> "API 地址无效"
         else -> "已启用 · DeepSeek"
     }
     val statusColor = when {
-        state.loading || !state.enabled || state.apiKey.isBlank() || state.keyError != null || !isValidHttpUrl(state.baseUrl) ->
+        state.loading || !state.enabled || state.apiKey.isBlank() || state.keyError != null || EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(state.baseUrl) != null ->
             MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.primary
     }
@@ -941,12 +941,8 @@ private fun WebFetchSettingsScreen(
     fun saveConfig() {
         val url = baseUrl.trim()
         val key = apiKey.trim()
-        val error = when {
-            url.isEmpty() -> "请输入 API 地址"
-            !isValidHttpUrl(url) -> "API 地址必须是以 http:// 或 https:// 开头的有效 URL"
-            key.isEmpty() -> "请输入 API Key"
-            else -> null
-        }
+        val error = EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(url)
+            ?: if (key.isEmpty()) "请输入 API Key" else null
         if (error != null) {
             validationError = error
         } else {
@@ -1140,12 +1136,8 @@ private fun WebSearchSettingsScreen(
     fun saveConfig() {
         val url = baseUrl.trim()
         val key = apiKey.trim()
-        val error = when {
-            url.isEmpty() -> "请输入 API 地址"
-            !isValidHttpUrl(url) -> "API 地址必须是以 http:// 或 https:// 开头的有效 URL"
-            key.isEmpty() -> "请输入 API Key"
-            else -> null
-        }
+        val error = EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(url)
+            ?: if (key.isEmpty()) "请输入 API Key" else null
         if (error != null) {
             validationError = error
         } else {
@@ -1390,6 +1382,15 @@ private fun ProviderCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            val usesCleartext = provider.baseUrl.trim().startsWith("http://", ignoreCase = true) ||
+                provider.modelsUrl.trim().startsWith("http://", ignoreCase = true)
+            if (usesCleartext) {
+                Text(
+                    text = if (provider.allowCleartext) "HTTP 明文 · 已允许局域网" else "HTTP 明文 · 未允许",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1731,10 +1732,15 @@ private fun ProviderEditor(
     var apiKey by rememberSaveable(providerId) { mutableStateOf(initialProvider.apiKey) }
     var showApiKey by rememberSaveable(providerId) { mutableStateOf(false) }
     var userAgent by rememberSaveable(providerId) { mutableStateOf(initialProvider.userAgent) }
+    var allowCleartext by rememberSaveable(providerId) { mutableStateOf(initialProvider.allowCleartext) }
+    var showCleartextConfirm by remember(providerId) { mutableStateOf(false) }
     var headers by remember(providerId) {
         mutableStateOf(initialProvider.headers.map { HeaderEntry(it.key, it.value) })
     }
     var validationError by rememberSaveable(providerId) { mutableStateOf<String?>(null) }
+
+    val hasCleartextEndpoint = baseUrl.trim().startsWith("http://", ignoreCase = true) ||
+        modelsUrl.trim().startsWith("http://", ignoreCase = true)
 
     var showModelEditor by remember { mutableStateOf(false) }
     var editingModel by remember { mutableStateOf<ModelConfig?>(null) }
@@ -1752,6 +1758,7 @@ private fun ProviderEditor(
             if (key.isEmpty()) null else key to entry.value.trim()
         }.toMap(),
         userAgent = userAgent.trim().ifBlank { "WMobileAgent/1.0" },
+        allowCleartext = allowCleartext && hasCleartextEndpoint,
     )
 
     fun saveProvider() {
@@ -1759,7 +1766,15 @@ private fun ProviderEditor(
             name.isBlank() -> "请输入供应商名称"
             baseUrl.isBlank() -> "请输入 Base URL"
             modelsUrl.isBlank() -> "请输入 Models URL"
-            else -> null
+            else -> {
+                val baseError = EndpointSecurityPolicy.validateProviderEndpoint(baseUrl, allowCleartext)
+                val modelsError = EndpointSecurityPolicy.validateProviderEndpoint(modelsUrl, allowCleartext)
+                when {
+                    baseError != null -> "Base URL：$baseError"
+                    modelsError != null -> "Models URL：$modelsError"
+                    else -> null
+                }
+            }
         }
         if (error != null) {
             validationError = error
@@ -1867,6 +1882,56 @@ private fun ProviderEditor(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            if (hasCleartextEndpoint) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "检测到 HTTP 明文地址",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "HTTP 会明文传输 API Key、提示词和模型回复，仅建议在可信局域网中使用。" +
+                                "开启后也只能连接局域网或本机地址，公网地址必须使用 HTTPS。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "允许局域网明文连接",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = if (allowCleartext) "已允许 · 仅限局域网/本机" else "默认禁止",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                            Switch(
+                                checked = allowCleartext,
+                                onCheckedChange = { checked ->
+                                    if (checked) {
+                                        showCleartextConfirm = true
+                                    } else {
+                                        allowCleartext = false
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = apiKey,
@@ -2047,6 +2112,34 @@ private fun ProviderEditor(
                 },
             )
         }
+    }
+
+    if (showCleartextConfirm) {
+        AlertDialog(
+            onDismissRequest = { showCleartextConfirm = false },
+            title = { Text("允许 HTTP 明文连接？") },
+            text = {
+                Text(
+                    "开启后，该供应商可通过 HTTP 连接局域网或本机模型服务；" +
+                        "API Key、提示词和回复内容会在局域网内明文传输。仅限可信网络使用。",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        allowCleartext = true
+                        showCleartextConfirm = false
+                    },
+                ) {
+                    Text("允许")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCleartextConfirm = false }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 
     val modelToDelete = deleteModelTarget

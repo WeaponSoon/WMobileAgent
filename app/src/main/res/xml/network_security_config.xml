@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    系统层放行 cleartext，用于支持用户在供应商设置中显式开启后的局域网 HTTP 模型连接。
+    真正的明文访问限制由应用层 EndpointSecurityPolicy 与 OkHttp/WebView 拦截器强制执行：
+    - 模型供应商 HTTP 必须逐供应商显式开启，且只允许局域网或本机地址；
+    - 网页搜索、网页获取、额度查询、WebView 等其他流量只允许 HTTPS 或本机 HTTP。
+-->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">localhost</domain>
-        <domain includeSubdomains="false">127.0.0.1</domain>
-    </domain-config>
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

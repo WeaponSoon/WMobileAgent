@@ -225,6 +225,6 @@ class DeepSeekWebSearchService(
         private const val MAX_RESPONSE_BYTES = 5L * 1024L * 1024L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder().build()
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder().enforceLocalhostOnlyCleartext().build()
     }
 }

@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
 internal fun defaultAgentTools(
+    context: Context,
     searchConfigStore: WebSearchConfigStore,
     webSearchService: WebSearchService,
     webViewEngine: HeadlessWebViewEngine,
@@ -25,8 +26,8 @@ internal fun defaultAgentTools(
     ReplaceTextTool(),
     DeleteFileTool(),
     ListFilesTool(),
-    PythonExecTool(),
-    GitTool(),
+    PythonExecTool(context),
+    GitTool(context),
     WebProviderStatusTool(fetchConfigStore, searchConfigStore),
     WebSearchTool(searchConfigStore, webSearchService),
     WebFetchTool(webViewEngine, fetchConfigStore, webFetchService),
@@ -40,6 +41,7 @@ class DefaultToolExecutor(
     fetchConfigStore: WebFetchConfigStore,
     webFetchService: WebFetchService,
     private val tools: List<AgentTool> = defaultAgentTools(
+        context,
         searchConfigStore,
         webSearchService,
         webViewEngine,
@@ -85,12 +87,14 @@ class DefaultToolExecutor(
 
     companion object {
         fun defaultTools(
+            context: Context,
             searchConfigStore: WebSearchConfigStore,
             webSearchService: WebSearchService,
             webViewEngine: HeadlessWebViewEngine,
             fetchConfigStore: WebFetchConfigStore,
             webFetchService: WebFetchService,
         ): List<AgentTool> = defaultAgentTools(
+            context,
             searchConfigStore,
             webSearchService,
             webViewEngine,

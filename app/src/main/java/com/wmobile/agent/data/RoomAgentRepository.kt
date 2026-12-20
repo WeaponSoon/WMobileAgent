@@ -180,6 +180,7 @@ class RoomAgentRepository(
         encryptedApiKey = encryptedApiKey,
         headersJson = json.encodeToString(headerSerializer, headers),
         userAgent = userAgent,
+        allowCleartext = allowCleartext,
     )
 
     private fun ProviderEntity.toDomain(apiKey: String) = ProviderConfig(
@@ -191,6 +192,7 @@ class RoomAgentRepository(
         apiKey = apiKey,
         headers = decodeHeaders(headersJson),
         userAgent = userAgent,
+        allowCleartext = allowCleartext,
     )
 
     private fun ModelConfig.toEntity() = ModelEntity(

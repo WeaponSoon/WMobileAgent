@@ -84,6 +84,8 @@ data class ProviderEntity(
     val encryptedApiKey: String,
     val headersJson: String,
     val userAgent: String,
+    @ColumnInfo(defaultValue = "0")
+    val allowCleartext: Boolean = false,
 )
 
 @Entity(

@@ -9,35 +9,6 @@ import traceback
 _LOCK = threading.Lock()
 _MAX_OUTPUT_CHARS = 200_000
 
-_OS_PROCESS_FUNCS = (
-    "system",
-    "popen",
-    "fork",
-    "forkpty",
-    "posix_spawn",
-    "posix_spawnp",
-    "execl",
-    "execle",
-    "execlp",
-    "execlpe",
-    "execv",
-    "execve",
-    "execvp",
-    "execvpe",
-    "spawnl",
-    "spawnle",
-    "spawnlp",
-    "spawnlpe",
-    "spawnv",
-    "spawnve",
-    "spawnvp",
-    "spawnvpe",
-    "_exit",
-)
-
-_SUBPROCESS_FUNCS = ("Popen", "run", "call", "check_call", "check_output")
-
-
 def _limit(text):
     if len(text) > _MAX_OUTPUT_CHARS:
         return (
@@ -45,40 +16,6 @@ def _limit(text):
             + "\n...（输出过长，已截断，共 %d 字符）" % len(text)
         )
     return text
-
-
-class _ProcessGuard:
-    """阻止用户脚本启动外部进程，仅允许进程内执行。"""
-
-    def __init__(self):
-        self._saved = []
-
-    def _deny(self, *args, **kwargs):
-        raise PermissionError("禁止在 Python 脚本中启动外部进程")
-
-    def __enter__(self):
-        for name in _OS_PROCESS_FUNCS:
-            if hasattr(os, name):
-                self._saved.append((os, name, getattr(os, name)))
-                setattr(os, name, self._deny)
-        try:
-            import subprocess
-
-            for name in _SUBPROCESS_FUNCS:
-                if hasattr(subprocess, name):
-                    self._saved.append((subprocess, name, getattr(subprocess, name)))
-                    setattr(subprocess, name, self._deny)
-        except Exception:
-            pass
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        for module, name, original in reversed(self._saved):
-            try:
-                setattr(module, name, original)
-            except Exception:
-                pass
-        return False
 
 
 def run_script(script, workspace):
@@ -108,9 +45,8 @@ def run_script(script, workspace):
             }
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 try:
-                    with _ProcessGuard():
-                        code = compile(str(script), "<python_exec>", "exec")
-                        exec(code, namespace, namespace)
+                    code = compile(str(script), "<python_exec>", "exec")
+                    exec(code, namespace, namespace)
                 except BaseException as exc:
                     ok = False
                     error = "%s: %s" % (type(exc).__name__, exc)

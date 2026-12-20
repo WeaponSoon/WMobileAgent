@@ -18,7 +18,7 @@ import java.io.File
         WebSearchConfigEntity::class,
         WebFetchConfigEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class AgentDatabase : RoomDatabase() {
@@ -220,6 +220,12 @@ abstract class AgentDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE providers ADD COLUMN allowCleartext INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var instance: AgentDatabase? = null
 
@@ -248,6 +254,7 @@ abstract class AgentDatabase : RoomDatabase() {
                     MIGRATION_7_8,
                     MIGRATION_8_9,
                     MIGRATION_9_10,
+                    MIGRATION_10_11,
                 )
                 .build()
         }

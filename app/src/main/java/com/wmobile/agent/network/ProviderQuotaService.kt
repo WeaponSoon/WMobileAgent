@@ -290,6 +290,6 @@ class DefaultProviderQuotaService(
         private const val TIMEOUT_MS = 15_000L
         private const val MAX_RESPONSE_BYTES = 1L * 1024L * 1024L
 
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder().build()
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder().enforceLocalhostOnlyCleartext().build()
     }
 }

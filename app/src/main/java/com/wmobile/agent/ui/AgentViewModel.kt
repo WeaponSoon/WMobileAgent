@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
 import com.wmobile.agent.domain.DiscoveredModel
+import com.wmobile.agent.domain.EndpointSecurityPolicy
 import com.wmobile.agent.domain.FontScalePreference
 import com.wmobile.agent.domain.Message
 import com.wmobile.agent.domain.ModelConfig
@@ -1977,6 +1978,12 @@ class AgentViewModel(
                         .filterKeys { it.isNotEmpty() }
                         .mapValues { it.value.trim() },
                 )
+                EndpointSecurityPolicy.validateProviderEndpoint(cleaned.baseUrl, cleaned.allowCleartext)?.let {
+                    throw IllegalArgumentException("Base URL：$it")
+                }
+                EndpointSecurityPolicy.validateProviderEndpoint(cleaned.modelsUrl, cleaned.allowCleartext)?.let {
+                    throw IllegalArgumentException("Models URL：$it")
+                }
                 repository.saveProvider(cleaned)
                 toast("已保存供应商：${cleaned.name}")
             } catch (t: Throwable) {
@@ -2132,8 +2139,8 @@ class AgentViewModel(
                 val url = baseUrl.trim()
                 val key = apiKey.trim()
                 if (key.isEmpty()) throw IllegalArgumentException("请输入 API Key")
-                if (!isValidHttpUrl(url)) {
-                    throw IllegalArgumentException("API 地址必须是以 http:// 或 https:// 开头的有效 URL")
+                EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(url)?.let {
+                    throw IllegalArgumentException(it)
                 }
                 searchConfigStore.saveConfig(url, key, enabled)
                 _webSearchTestState.value = WebSearchTestState.Idle
@@ -2162,7 +2169,9 @@ class AgentViewModel(
                                 "网页搜索未配置 API Key：请前往“设置→网页搜索”填写 API Key 并保存。"
                             !isValidHttpUrl(config.baseUrl) ->
                                 "网页搜索 API 地址无效：请在“设置→网页搜索”填写有效的 http/https 地址并保存。"
-                            else -> null
+                            else -> EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(config.baseUrl)?.let {
+                                "网页搜索 API 地址无效：$it。请前往“设置→网页搜索”修改并保存。"
+                            }
                         }
                     }
                 }
@@ -2216,8 +2225,8 @@ class AgentViewModel(
                 val url = baseUrl.trim()
                 val key = apiKey.trim()
                 if (key.isEmpty()) throw IllegalArgumentException("请输入 API Key")
-                if (!isValidHttpUrl(url)) {
-                    throw IllegalArgumentException("API 地址必须是以 http:// 或 https:// 开头的有效 URL")
+                EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(url)?.let {
+                    throw IllegalArgumentException(it)
                 }
                 fetchConfigStore.saveConfig(url, key, enabled)
                 _webFetchTestState.value = WebFetchTestState.Idle
@@ -2246,7 +2255,9 @@ class AgentViewModel(
                                 "网页获取未配置 API Key：请前往“设置→网页获取”填写 API Key 并保存。"
                             !isValidHttpUrl(config.baseUrl) ->
                                 "网页获取 API 地址无效：请在“设置→网页获取”填写有效的 http/https 地址并保存。"
-                            else -> null
+                            else -> EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(config.baseUrl)?.let {
+                                "网页获取 API 地址无效：$it。请前往“设置→网页获取”修改并保存。"
+                            }
                         }
                     }
                 }

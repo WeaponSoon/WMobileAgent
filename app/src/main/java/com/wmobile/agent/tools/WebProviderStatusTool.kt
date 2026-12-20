@@ -4,6 +4,7 @@ import com.wmobile.agent.domain.WebFetchConfigStatus
 import com.wmobile.agent.domain.WebFetchConfigStore
 import com.wmobile.agent.domain.WebSearchConfigStatus
 import com.wmobile.agent.domain.WebSearchConfigStore
+import com.wmobile.agent.domain.EndpointSecurityPolicy
 import com.wmobile.agent.domain.isValidHttpUrl
 
 class WebProviderStatusTool(
@@ -112,7 +113,7 @@ class WebProviderStatusTool(
         capability: String,
     ) {
         val keyReady = apiKey.isNotBlank()
-        val urlValid = isValidHttpUrl(baseUrl)
+        val urlValid = isValidHttpUrl(baseUrl) && EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(baseUrl) == null
         val available = enabled && keyReady && urlValid
         appendLine("- 供应商: DeepSeek")
         appendLine("- 已保存配置: ${configured.yesNo()}")

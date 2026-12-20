@@ -4,7 +4,6 @@ plugins {
     kotlin("plugin.compose")
     kotlin("plugin.serialization")
     kotlin("kapt")
-    id("com.chaquo.python")
 }
 
 android {
@@ -17,7 +16,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     buildTypes {
@@ -37,26 +36,9 @@ android {
     buildFeatures { compose = true }
     packaging {
         resources.excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE", "META-INF/LICENSE.txt", "META-INF/NOTICE", "META-INF/NOTICE.txt")
-    }
-
-    chaquopy {
-        defaultConfig {
-            version = "3.11"
-            pip {
-                install("python-docx")
-                install("docxtpl")
-                install("docxcompose")
-                install("mammoth")
-                install("openpyxl")
-                install("XlsxWriter")
-                install("xlrd")
-                install("xlwt")
-                install("python-pptx")
-                install("odfpy")
-                install("pypdf")
-                install("reportlab==4.4.3")
-                install("markdown")
-            }
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += "**/*"
         }
     }
 }
@@ -92,7 +74,8 @@ dependencies {
     implementation("org.jsoup:jsoup:1.23.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.halilibo.compose-richtext:richtext-commonmark:0.20.0")
-    implementation("org.eclipse.jgit:org.eclipse.jgit:6.10.0.202406032230-r")
+
+    testImplementation("junit:junit:4.13.2")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

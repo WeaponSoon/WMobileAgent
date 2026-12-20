@@ -19,6 +19,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import com.wmobile.agent.domain.EndpointSecurityPolicy
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -669,6 +670,9 @@ class HeadlessWebViewEngine {
         }
 
         private inner class FetchWebViewClient : WebViewClient() {
+            private fun isBlockedHttpHost(host: String?): Boolean =
+                host.isNullOrBlank() || !EndpointSecurityPolicy.isLocalHost(host)
+
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest,
@@ -681,6 +685,12 @@ class HeadlessWebViewEngine {
                     }
                     return true
                 }
+                if (scheme == "http" && isBlockedHttpHost(request.url.host)) {
+                    if (request.isForMainFrame) {
+                        fail("已拦截非本机 HTTP 明文跳转：${request.url}")
+                    }
+                    return true
+                }
                 return false
             }
 
@@ -689,7 +699,24 @@ class HeadlessWebViewEngine {
                 request: WebResourceRequest,
             ): WebResourceResponse? {
                 val scheme = request.url.scheme?.lowercase(Locale.ROOT)
-                if (scheme == "http" || scheme == "https") return null
+                if (scheme == "http" || scheme == "https") {
+                    if (scheme == "http" && isBlockedHttpHost(request.url.host)) {
+                        if (request.isForMainFrame) {
+                            view.post {
+                                if (!completed) {
+                                    complete(
+                                        MainOutcome.Failure(
+                                            "已拦截非本机 HTTP 明文请求：${request.url}",
+                                        ),
+                                    )
+                                }
+                            }
+                            return blockedResponse()
+                        }
+                        return blockedResponse()
+                    }
+                    return null
+                }
                 if (request.isForMainFrame) {
                     if (scheme != "about") {
                         view.post {
@@ -713,11 +740,14 @@ class HeadlessWebViewEngine {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 if (completed) return
-                val scheme = url?.let {
-                    runCatching { Uri.parse(it).scheme }.getOrNull()
-                }?.lowercase(Locale.ROOT)
+                val parsed = url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                val scheme = parsed?.scheme?.lowercase(Locale.ROOT)
                 if (url != null && scheme != "http" && scheme != "https") {
                     fail("已拦截非 http/https 页面：$url")
+                    return
+                }
+                if (scheme == "http" && isBlockedHttpHost(parsed?.host)) {
+                    fail("已拦截非本机 HTTP 明文页面：$url")
                     return
                 }
                 if (!url.isNullOrBlank()) lastFinalUrl = url

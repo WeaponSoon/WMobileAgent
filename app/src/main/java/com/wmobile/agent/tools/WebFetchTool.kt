@@ -4,7 +4,9 @@ import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
 import com.wmobile.agent.domain.WebFetchConfigStatus
 import com.wmobile.agent.domain.WebFetchConfigStore
+import com.wmobile.agent.domain.EndpointSecurityPolicy
 import com.wmobile.agent.domain.isValidHttpUrl
+import com.wmobile.agent.network.enforceLocalhostOnlyCleartext
 import com.wmobile.agent.network.HeadlessWebViewEngine
 import com.wmobile.agent.network.WebFetchCallResult
 import com.wmobile.agent.network.WebFetchService
@@ -250,6 +252,10 @@ class WebFetchTool(
         if (url.host.isBlank()) {
             throw IllegalArgumentException("参数 url 无效：缺少主机名")
         }
+        val host = url.host
+        if (!url.isHttps && !EndpointSecurityPolicy.isLocalHost(host)) {
+            throw IllegalArgumentException("参数 url 无效：仅支持 https:// 地址（本机地址可使用 http://）")
+        }
         return url
     }
 
@@ -308,6 +314,9 @@ class WebFetchTool(
                 "网页获取 API 地址无效：请前往“设置→网页获取”填写有效的 http/https 地址。",
                 isError = true,
             )
+        }
+        EndpointSecurityPolicy.validateHttpsOrLocalhostEndpoint(config.baseUrl)?.let { error ->
+            return ToolResult("网页获取 API 地址无效：$error。", isError = true)
         }
         currentCoroutineContext().ensureActive()
         return when (
@@ -894,6 +903,6 @@ class WebFetchTool(
     }
 
     companion object {
-        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder().build()
+        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder().enforceLocalhostOnlyCleartext().build()
     }
 }
