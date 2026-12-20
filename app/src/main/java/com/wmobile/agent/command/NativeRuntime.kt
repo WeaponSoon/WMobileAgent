@@ -1,4 +1,4 @@
-package com.wmobile.agent.native
+package com.wmobile.agent.command
 
 import android.content.Context
 import android.system.Os
@@ -288,7 +288,7 @@ class NativeRuntime private constructor(context: Context) {
         private const val TAG = "NativeRuntime"
         private const val ROOT_DIR_NAME = "native-runtime"
         private const val ASSET_DIR = "native"
-        private const val RUNTIME_VERSION = "native-runtime-2026-12-21.2"
+        private const val RUNTIME_VERSION = "native-runtime-2026-12-21.3"
 
         @Volatile
         private var instance: NativeRuntime? = null

@@ -78,7 +78,7 @@ class AgentExecutionService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("WMobileAgent 后台运行中")
-            .setContentText("后台运行中：$taskCount 个会话任务")
+            .setContentText("后台运行中：$taskCount 个任务")
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

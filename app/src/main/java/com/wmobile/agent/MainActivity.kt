@@ -95,6 +95,7 @@ private class AgentViewModelFactory(private val container: AppContainer) : ViewM
         return AgentViewModel(
             container.repository,
             container.sessionManager,
+            container.commandTaskManager,
             container.storageManager,
             container.gateway,
             container.fileBrowser,

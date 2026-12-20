@@ -2,19 +2,27 @@ package com.wmobile.agent.tools
 
 import android.content.Context
 import com.wmobile.agent.domain.GitRemotePolicy
-import com.wmobile.agent.native.GitProcessManager
-import com.wmobile.agent.native.NativeProcessResult
+import com.wmobile.agent.command.CommandTaskManager
+import com.wmobile.agent.command.CommandTaskOutcome
+import com.wmobile.agent.command.CommandTaskSpec
+import com.wmobile.agent.command.NativeProcessResult
+import com.wmobile.agent.command.NativeRuntime
+import com.wmobile.agent.command.TaskTimeoutBehavior
+import com.wmobile.agent.command.formatCommandResultOutput
 import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.io.IOException
 import java.util.Locale
 
-class GitTool(context: Context) : AgentTool {
-    private val manager = GitProcessManager(context.applicationContext)
+class GitTool(
+    context: Context,
+    private val taskManager: CommandTaskManager,
+) : AgentTool {
+    private val runtime = NativeRuntime.get(context.applicationContext)
 
     override val definition: ToolDefinition = ToolDefinition(
         name = "git",
-        description = "使用原生完整 Git（独立子进程）对工作区内的 Git 仓库执行操作，支持超时强制终止、输出上限和并发池。" +
+        description = "使用原生完整 Git（独立子进程）对工作区内的 Git 仓库执行操作，支持超时时间与超时行为、输出上限、并发池和后台任务。" +
             "action 支持 init/status/add/commit/log/diff/raw/clone/fetch/pull/push/" +
             "remote-list/remote-add/remote-remove/remote-set-url。" +
             "raw 可通过 args 执行本地 Git 子命令（第一个元素是子命令），禁止联网命令和远程 URL；" +
@@ -26,6 +34,8 @@ class GitTool(context: Context) : AgentTool {
             "commit 需要 message，author/email 缺省时使用 WMobile Agent <agent@wmobile.local>；log 支持 maxCount；" +
             "files 用于 add 指定文件或 diff 路径过滤（相对于仓库根目录）。" +
             "超时可用 timeoutMs 调整（默认本地 30 秒、网络 120 秒，最大 600 秒）；" +
+            "onTimeout 控制超时行为：terminate（默认）终止整个进程组并返回超时错误；background 转入后台继续执行并立即返回后台任务ID和当前输出，" +
+            "之后可用 background_task_wait / background_task_output / background_task_kill 操作，任务完成后系统会自动插入用户消息通知结果。" +
             "工作区仅通过 SAF 授权且未授予“所有文件访问权限”时，Git 无法直接访问工作区文件，会返回明确错误。",
         parameters = objectSchema(
             properties = mapOf(
@@ -49,13 +59,23 @@ class GitTool(context: Context) : AgentTool {
                 "args" to stringArraySchema("仅 action=raw 使用：本地 Git 子命令及参数数组，第一个元素必须是允许的本地子命令"),
                 "allowCleartext" to booleanSchema("是否允许 HTTP 明文连接局域网/本机 Git 远程；默认 false，公网 HTTP 始终拒绝"),
                 "timeoutMs" to integerSchema(
-                    "命令执行超时时间（毫秒），默认本地 ${GitProcessManager.DEFAULT_LOCAL_TIMEOUT_MS}、网络 ${GitProcessManager.DEFAULT_NETWORK_TIMEOUT_MS}",
-                    minimum = GitProcessManager.MIN_TIMEOUT_MS.toInt(),
-                    maximum = GitProcessManager.MAX_TIMEOUT_MS.toInt(),
+                    "命令执行超时时间（毫秒），默认本地 $DEFAULT_LOCAL_TIMEOUT_MS、网络 $DEFAULT_NETWORK_TIMEOUT_MS",
+                    minimum = MIN_TIMEOUT_MS.toInt(),
+                    maximum = MAX_TIMEOUT_MS.toInt(),
+                ),
+                "onTimeout" to stringEnumSchema(
+                    "超时后的行为：terminate 终止整个进程组（默认）；background 转入后台继续执行并立即返回后台任务ID",
+                    listOf("terminate", "background"),
                 ),
             ),
             required = listOf("action"),
         ),
+    )
+
+    private data class GitExecution(
+        val sessionId: String,
+        val timeoutMs: Long,
+        val timeoutBehavior: TaskTimeoutBehavior,
     )
 
     override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolResult = runIoTool {
@@ -66,7 +86,11 @@ class GitTool(context: Context) : AgentTool {
             )
         }
         val allowCleartext = arguments.optionalBoolean("allowCleartext") ?: false
-        val timeoutMs = parseTimeout(arguments, action)
+        val execution = GitExecution(
+            sessionId = context.sessionId,
+            timeoutMs = parseTimeout(arguments, action),
+            timeoutBehavior = TaskTimeoutBehavior.parse(arguments.optionalString("onTimeout")),
+        )
         val pathArg = arguments.optionalString("path")?.takeIf { it.isNotBlank() }
         val files = arguments.optionalStringList("files")
         if (files != null && files.any { it.isBlank() }) {
@@ -87,22 +111,22 @@ class GitTool(context: Context) : AgentTool {
         )
 
         return@runIoTool when (action) {
-            "init" -> doInit(fs, resolveTarget(fs, root, pathArg, allowRoot = true), timeoutMs)
-            "clone" -> doClone(fs, root, pathArg, arguments, allowCleartext, timeoutMs)
+            "init" -> doInit(fs, resolveTarget(fs, root, pathArg, allowRoot = true), execution)
+            "clone" -> doClone(fs, root, pathArg, arguments, allowCleartext, execution)
             "remote-list", "remote-add", "remote-remove", "remote-set-url" ->
-                doRemote(fs, root, pathArg, action, arguments, allowCleartext, timeoutMs)
+                doRemote(fs, root, pathArg, action, arguments, allowCleartext, execution)
             "fetch", "pull", "push" ->
-                doNetwork(fs, root, pathArg, action, arguments, allowCleartext, timeoutMs)
-            "raw" -> doRaw(fs, root, pathArg, arguments, timeoutMs)
+                doNetwork(fs, root, pathArg, action, arguments, allowCleartext, execution)
+            "raw" -> doRaw(fs, root, pathArg, arguments, execution)
             else -> {
                 val target = resolveTarget(fs, root, pathArg, allowRoot = true)
                 withRepository(fs, target, pathArg) { repoRoot ->
                     when (action) {
-                        "status" -> doStatus(repoRoot, timeoutMs)
-                        "add" -> doAdd(repoRoot, files, timeoutMs)
-                        "commit" -> doCommit(repoRoot, arguments, timeoutMs)
-                        "log" -> doLog(repoRoot, arguments, timeoutMs)
-                        "diff" -> doDiff(repoRoot, files, timeoutMs)
+                        "status" -> doStatus(repoRoot, execution)
+                        "add" -> doAdd(repoRoot, files, execution)
+                        "commit" -> doCommit(repoRoot, arguments, execution)
+                        "log" -> doLog(repoRoot, arguments, execution)
+                        "diff" -> doDiff(repoRoot, files, execution)
                         else -> throw IllegalArgumentException("不支持的 git action：$action")
                     }
                 }
@@ -118,7 +142,7 @@ class GitTool(context: Context) : AgentTool {
         }
     }
 
-    private suspend fun doInit(fs: WorkspaceFs, target: File, timeoutMs: Long): ToolResult {
+    private suspend fun doInit(fs: WorkspaceFs, target: File, execution: GitExecution): ToolResult {
         if (target.exists() && !target.isDirectory) {
             throw IllegalArgumentException("初始化路径不是目录：${fs.relative(target)}")
         }
@@ -128,52 +152,59 @@ class GitTool(context: Context) : AgentTool {
         if (File(target, ".git").exists()) {
             throw IllegalArgumentException("Git 仓库已存在：${fs.relative(target)}")
         }
-        val result = manager.execute(listOf("init"), target, timeoutMs, defaultGitEnv())
-        return toToolResult(result, timeoutMs, emptyMessage = "Git 仓库已初始化：${fs.relative(target)}")
+        val outcome = runGit(execution, listOf("init"), target, "git init")
+        return handleOutcome(outcome, execution, emptyMessage = "Git 仓库已初始化：${fs.relative(target)}")
     }
 
-    private suspend fun doStatus(repoRoot: File, timeoutMs: Long): ToolResult {
-        val result = manager.execute(listOf("status", "--short", "--branch"), repoRoot, timeoutMs, defaultGitEnv())
-        return toToolResult(result, timeoutMs, emptyMessage = "工作区干净")
+    private suspend fun doStatus(repoRoot: File, execution: GitExecution): ToolResult {
+        val outcome = runGit(
+            execution,
+            listOf("status", "--short", "--branch"),
+            repoRoot,
+            "git status",
+        )
+        return handleOutcome(outcome, execution, emptyMessage = "工作区干净")
     }
 
-    private suspend fun doAdd(repoRoot: File, files: List<String>?, timeoutMs: Long): ToolResult {
+    private suspend fun doAdd(repoRoot: File, files: List<String>?, execution: GitExecution): ToolResult {
         val args = if (files == null || files.isEmpty()) {
             listOf("add", "-A", "--", ".")
         } else {
             val paths = files.map { repoRelativePath(repoRoot, it) }
             listOf("add", "-A", "--") + paths
         }
-        val result = manager.execute(args, repoRoot, timeoutMs, defaultGitEnv())
-        return toToolResult(result, timeoutMs, emptyMessage = "已暂存")
+        val outcome = runGit(execution, args, repoRoot, "git add")
+        return handleOutcome(outcome, execution, emptyMessage = "已暂存")
     }
 
-    private suspend fun doCommit(repoRoot: File, arguments: JsonObject, timeoutMs: Long): ToolResult {
+    private suspend fun doCommit(repoRoot: File, arguments: JsonObject, execution: GitExecution): ToolResult {
         val message = arguments.requireString("message")
         val author = arguments.optionalString("author")?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_AUTHOR
         val email = arguments.optionalString("email")?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_EMAIL
-        val env = defaultGitEnv() + mapOf(
+        val env = mapOf(
             "GIT_AUTHOR_NAME" to author,
             "GIT_AUTHOR_EMAIL" to email,
             "GIT_COMMITTER_NAME" to author,
             "GIT_COMMITTER_EMAIL" to email,
         )
-        val result = manager.execute(
+        val outcome = runGit(
+            execution,
             listOf(
                 "-c", "user.name=$author",
                 "-c", "user.email=$email",
                 "commit", "-m", message,
             ),
             repoRoot,
-            timeoutMs,
-            env,
+            "git commit",
+            extraEnv = env,
         )
-        return toToolResult(result, timeoutMs)
+        return handleOutcome(outcome, execution)
     }
 
-    private suspend fun doLog(repoRoot: File, arguments: JsonObject, timeoutMs: Long): ToolResult {
+    private suspend fun doLog(repoRoot: File, arguments: JsonObject, execution: GitExecution): ToolResult {
         val limit = (arguments.optionalInt("maxCount") ?: 20).coerceIn(1, 500)
-        val result = manager.execute(
+        val outcome = runGit(
+            execution,
             listOf(
                 "log",
                 "--date=iso",
@@ -181,13 +212,12 @@ class GitTool(context: Context) : AgentTool {
                 "-n", limit.toString(),
             ),
             repoRoot,
-            timeoutMs,
-            defaultGitEnv(),
+            "git log",
         )
-        return toToolResult(result, timeoutMs, emptyMessage = "仓库还没有提交记录")
+        return handleOutcome(outcome, execution, emptyMessage = "仓库还没有提交记录")
     }
 
-    private suspend fun doDiff(repoRoot: File, files: List<String>?, timeoutMs: Long): ToolResult {
+    private suspend fun doDiff(repoRoot: File, files: List<String>?, execution: GitExecution): ToolResult {
         val filters = files
             ?.filter { it.isNotBlank() }
             ?.map { repoRelativePath(repoRoot, it) }
@@ -198,9 +228,13 @@ class GitTool(context: Context) : AgentTool {
             args.add("--")
             args.addAll(filters)
         }
-        val result = manager.execute(args, repoRoot, timeoutMs, defaultGitEnv())
+        val outcome = runGit(execution, args, repoRoot, "git diff")
+        if (outcome !is CommandTaskOutcome.Completed) {
+            return handleOutcome(outcome, execution)
+        }
+        val result = outcome.result
         if (result.failureMessage != null || result.timedOut || result.outputLimitExceeded || result.exitCode != 0) {
-            return toToolResult(result, timeoutMs)
+            return toToolResult(result, execution.timeoutMs)
         }
         val output = combinedOutput(result).trimEnd()
         if (output.isEmpty()) {
@@ -220,7 +254,7 @@ class GitTool(context: Context) : AgentTool {
         root: File,
         pathArg: String?,
         arguments: JsonObject,
-        timeoutMs: Long,
+        execution: GitExecution,
     ): ToolResult {
         val rawArgs = arguments.optionalStringList("args")
             ?: throw IllegalArgumentException("action=raw 需要 args 参数（本地 Git 子命令及参数数组）")
@@ -248,8 +282,8 @@ class GitTool(context: Context) : AgentTool {
         }
         val target = resolveTarget(fs, root, pathArg, allowRoot = true)
         return withRepository(fs, target, pathArg) { repoRoot ->
-            val result = manager.execute(rawArgs, repoRoot, timeoutMs, defaultGitEnv())
-            toToolResult(result, timeoutMs)
+            val outcome = runGit(execution, rawArgs, repoRoot, "git $command")
+            handleOutcome(outcome, execution)
         }
     }
 
@@ -259,7 +293,7 @@ class GitTool(context: Context) : AgentTool {
         pathArg: String?,
         arguments: JsonObject,
         allowCleartext: Boolean,
-        timeoutMs: Long,
+        execution: GitExecution,
     ): ToolResult {
         val url = arguments.optionalString("url")?.trim()?.takeIf { it.isNotEmpty() }
             ?: throw IllegalArgumentException("action=clone 需要 url 参数")
@@ -282,8 +316,8 @@ class GitTool(context: Context) : AgentTool {
         if (!workingDir.isDirectory) {
             throw IllegalArgumentException("克隆目标目录的父目录不存在：${workingDir.absolutePath}")
         }
-        val result = manager.execute(args, workingDir, timeoutMs, defaultGitEnv())
-        return toToolResult(result, timeoutMs)
+        val outcome = runGit(execution, args, workingDir, "git clone")
+        return handleOutcome(outcome, execution)
     }
 
     private suspend fun doRemote(
@@ -293,14 +327,14 @@ class GitTool(context: Context) : AgentTool {
         action: String,
         arguments: JsonObject,
         allowCleartext: Boolean,
-        timeoutMs: Long,
+        execution: GitExecution,
     ): ToolResult {
         val target = resolveTarget(fs, root, pathArg, allowRoot = true)
         return withRepository(fs, target, pathArg) { repoRoot ->
             when (action) {
                 "remote-list" -> {
-                    val result = manager.execute(listOf("remote", "-v"), repoRoot, timeoutMs, defaultGitEnv())
-                    toToolResult(result, timeoutMs, emptyMessage = "未配置远程仓库")
+                    val outcome = runGit(execution, listOf("remote", "-v"), repoRoot, "git remote -v")
+                    handleOutcome(outcome, execution, emptyMessage = "未配置远程仓库")
                 }
                 "remote-add", "remote-set-url" -> {
                     val name = requireRemoteName(arguments)
@@ -310,18 +344,13 @@ class GitTool(context: Context) : AgentTool {
                         throw IllegalArgumentException("Git 远程地址未通过安全策略：$error")
                     }
                     val sub = if (action == "remote-add") "add" else "set-url"
-                    val result = manager.execute(
-                        listOf("remote", sub, name, url),
-                        repoRoot,
-                        timeoutMs,
-                        defaultGitEnv(),
-                    )
-                    toToolResult(result, timeoutMs)
+                    val outcome = runGit(execution, listOf("remote", sub, name, url), repoRoot, "git remote $sub")
+                    handleOutcome(outcome, execution)
                 }
                 "remote-remove" -> {
                     val name = requireRemoteName(arguments)
-                    val result = manager.execute(listOf("remote", "remove", name), repoRoot, timeoutMs, defaultGitEnv())
-                    toToolResult(result, timeoutMs)
+                    val outcome = runGit(execution, listOf("remote", "remove", name), repoRoot, "git remote remove")
+                    handleOutcome(outcome, execution)
                 }
                 else -> throw IllegalArgumentException("不支持的远程 action：$action")
             }
@@ -335,7 +364,7 @@ class GitTool(context: Context) : AgentTool {
         action: String,
         arguments: JsonObject,
         allowCleartext: Boolean,
-        timeoutMs: Long,
+        execution: GitExecution,
     ): ToolResult {
         val target = resolveTarget(fs, root, pathArg, allowRoot = true)
         return withRepository(fs, target, pathArg) { repoRoot ->
@@ -344,51 +373,58 @@ class GitTool(context: Context) : AgentTool {
             if (branch != null && (branch.startsWith("-") || branch.any { it.isWhitespace() })) {
                 throw IllegalArgumentException("branch 参数无效：$branch")
             }
-            val urls = collectRemoteUrls(repoRoot, remoteArg, timeoutMs)
+            val urls = collectRemoteUrls(execution, repoRoot, remoteArg)
             for (url in urls) {
                 GitRemotePolicy.validate(url, allowCleartext)?.let { error ->
                     throw IllegalArgumentException("Git 远程地址未通过安全策略（${GitRemotePolicy.sanitizeForMessage(url)}）：$error")
                 }
             }
-            val args = mutableListOf(action)
+            val args = mutableListOf("-c", "http.followRedirects=false", action)
             if (action == "pull") args.add("--no-edit")
             if (remoteArg != null) args.add(remoteArg)
             if (branch != null) args.add(branch)
-            val networkArgs = mutableListOf("-c", "http.followRedirects=false")
-            networkArgs.addAll(args)
-            val result = manager.execute(networkArgs, repoRoot, timeoutMs, defaultGitEnv())
-            toToolResult(result, timeoutMs)
+            val outcome = runGit(execution, args, repoRoot, "git $action")
+            handleOutcome(outcome, execution)
         }
     }
 
     private suspend fun collectRemoteUrls(
+        execution: GitExecution,
         repoRoot: File,
         remoteArg: String?,
-        timeoutMs: Long,
     ): List<String> {
+        val helperExecution = execution.copy(
+            timeoutBehavior = TaskTimeoutBehavior.TERMINATE,
+            timeoutMs = maxOf(execution.timeoutMs, HELPER_MIN_TIMEOUT_MS),
+        )
         if (remoteArg != null) {
             if (GitRemotePolicy.isRemoteUrl(remoteArg) || GitRemotePolicy.isUrlLike(remoteArg)) {
                 return listOf(remoteArg)
             }
             val name = validateRemoteName(remoteArg)
-            val result = manager.execute(
+            val result = runGitForeground(
+                helperExecution,
                 listOf("remote", "get-url", "--all", name),
                 repoRoot,
-                timeoutMs,
-                defaultGitEnv(),
+                "git remote get-url",
             )
             if (!result.succeeded) {
                 throw IllegalArgumentException(
-                    "无法解析远程仓库 $name：${processFailureText(result, timeoutMs)}"
+                    "无法解析远程仓库 $name：${processFailureText(result, helperExecution.timeoutMs)}"
                 )
             }
             val urls = result.stdout.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
             if (urls.isEmpty()) throw IllegalArgumentException("远程仓库 $name 未配置 URL")
             return urls
         }
-        val result = manager.execute(listOf("remote", "-v"), repoRoot, timeoutMs, defaultGitEnv())
+        val result = runGitForeground(
+            helperExecution,
+            listOf("remote", "-v"),
+            repoRoot,
+            "git remote -v",
+        )
         if (!result.succeeded) {
-            throw IllegalArgumentException("读取远程仓库配置失败：${processFailureText(result, timeoutMs)}")
+            throw IllegalArgumentException("读取远程仓库配置失败：${processFailureText(result, helperExecution.timeoutMs)}")
         }
         return result.stdout.lineSequence()
             .mapNotNull { line ->
@@ -420,6 +456,70 @@ class GitTool(context: Context) : AgentTool {
         "GIT_EDITOR" to "true",
         "GIT_SEQUENCE_EDITOR" to "true",
     )
+
+    private suspend fun runGit(
+        execution: GitExecution,
+        args: List<String>,
+        cwd: File,
+        description: String,
+        extraEnv: Map<String, String> = emptyMap(),
+    ): CommandTaskOutcome {
+        val rt = runtime.gitRuntime()
+        val env = HashMap<String, String>(rt.environment)
+        env.putAll(defaultGitEnv())
+        env.putAll(extraEnv)
+        return taskManager.execute(
+            CommandTaskSpec(
+                sessionId = execution.sessionId,
+                toolName = "git",
+                description = description,
+                executable = rt.executable,
+                args = args,
+                environment = env,
+                workingDir = cwd,
+                timeoutMs = execution.timeoutMs,
+                timeoutBehavior = execution.timeoutBehavior,
+                outputLimitBytes = OUTPUT_LIMIT_BYTES,
+                outputFormatter = ::formatGitTaskResult,
+            )
+        )
+    }
+
+    private suspend fun runGitForeground(
+        execution: GitExecution,
+        args: List<String>,
+        cwd: File,
+        description: String,
+    ): NativeProcessResult {
+        val outcome = runGit(
+            execution.copy(timeoutBehavior = TaskTimeoutBehavior.TERMINATE),
+            args,
+            cwd,
+            description,
+        )
+        return when (outcome) {
+            is CommandTaskOutcome.Completed -> outcome.result
+            is CommandTaskOutcome.Backgrounded -> throw IllegalStateException("内部错误：辅助 Git 命令不应转入后台")
+            is CommandTaskOutcome.Failed -> throw IllegalStateException(outcome.message)
+        }
+    }
+
+    private fun handleOutcome(
+        outcome: CommandTaskOutcome,
+        execution: GitExecution,
+        emptyMessage: String? = null,
+    ): ToolResult = when (outcome) {
+        is CommandTaskOutcome.Failed -> ToolResult("Git 子进程执行失败：${outcome.message}", isError = true)
+        is CommandTaskOutcome.Backgrounded -> ToolResult(
+            formatBackgroundedTaskResult(
+                toolLabel = "Git 命令",
+                timeoutMs = execution.timeoutMs,
+                task = outcome.task,
+                partialOutput = outcome.partialOutput,
+            )
+        )
+        is CommandTaskOutcome.Completed -> toToolResult(outcome.result, execution.timeoutMs, emptyMessage)
+    }
 
     private suspend fun withRepository(
         fs: WorkspaceFs,
@@ -474,16 +574,10 @@ class GitTool(context: Context) : AgentTool {
     }
 
     private fun parseTimeout(arguments: JsonObject, action: String): Long {
-        val fallback = if (action in NETWORK_ACTIONS) {
-            GitProcessManager.DEFAULT_NETWORK_TIMEOUT_MS
-        } else {
-            GitProcessManager.DEFAULT_LOCAL_TIMEOUT_MS
-        }
+        val fallback = if (action in NETWORK_ACTIONS) DEFAULT_NETWORK_TIMEOUT_MS else DEFAULT_LOCAL_TIMEOUT_MS
         val timeoutMs = arguments.optionalInt("timeoutMs")?.toLong() ?: fallback
-        if (timeoutMs !in GitProcessManager.MIN_TIMEOUT_MS..GitProcessManager.MAX_TIMEOUT_MS) {
-            throw IllegalArgumentException(
-                "timeoutMs 必须在 ${GitProcessManager.MIN_TIMEOUT_MS}～${GitProcessManager.MAX_TIMEOUT_MS} 之间"
-            )
+        if (timeoutMs !in MIN_TIMEOUT_MS..MAX_TIMEOUT_MS) {
+            throw IllegalArgumentException("timeoutMs 必须在 $MIN_TIMEOUT_MS～$MAX_TIMEOUT_MS 之间")
         }
         return timeoutMs
     }
@@ -504,7 +598,7 @@ class GitTool(context: Context) : AgentTool {
         }
         if (result.outputLimitExceeded) {
             return ToolResult(
-                "Git 输出超过 ${GitProcessManager.OUTPUT_LIMIT_BYTES} 字节上限，已终止整个进程组。${diagnosticSuffix(result)}",
+                "Git 输出超过 $OUTPUT_LIMIT_BYTES 字节上限，已终止整个进程组。${diagnosticSuffix(result)}",
                 isError = true,
             )
         }
@@ -517,6 +611,16 @@ class GitTool(context: Context) : AgentTool {
             )
         }
         return ToolResult(output.ifEmpty { emptyMessage ?: "" })
+    }
+
+    private fun formatGitTaskResult(result: NativeProcessResult): String {
+        val output = combinedOutput(result).ifEmpty { "（无输出）" }
+        return buildString {
+            if (result.outputLimitExceeded) appendLine("Git 输出超过 $OUTPUT_LIMIT_BYTES 字节上限，进程已被终止")
+            if (!result.failureMessage.isNullOrBlank()) appendLine("失败：${result.failureMessage}")
+            appendLine("Git 任务结束（exit=${result.exitCode}）")
+            append(output)
+        }.trimEnd()
     }
 
     private fun processFailureText(result: NativeProcessResult, timeoutMs: Long): String = when {
@@ -549,6 +653,12 @@ class GitTool(context: Context) : AgentTool {
         const val DEFAULT_AUTHOR = "WMobile Agent"
         const val DEFAULT_EMAIL = "agent@wmobile.local"
         const val MAX_PATCH_CHARS = 120_000
+        const val MIN_TIMEOUT_MS = 1_000L
+        const val DEFAULT_LOCAL_TIMEOUT_MS = 30_000L
+        const val DEFAULT_NETWORK_TIMEOUT_MS = 120_000L
+        const val MAX_TIMEOUT_MS = 600_000L
+        const val HELPER_MIN_TIMEOUT_MS = 15_000L
+        const val OUTPUT_LIMIT_BYTES = 2 * 1024 * 1024
 
         val REMOTE_NAME_REGEX = Regex("""^[A-Za-z0-9][A-Za-z0-9._-]*$""")
         val NETWORK_ACTIONS = setOf("clone", "fetch", "pull", "push")

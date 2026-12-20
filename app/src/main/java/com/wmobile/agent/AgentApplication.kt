@@ -11,6 +11,7 @@ import com.wmobile.agent.network.DeepSeekWebFetchService
 import com.wmobile.agent.network.DeepSeekWebSearchService
 import com.wmobile.agent.network.DefaultModelGateway
 import com.wmobile.agent.network.DefaultProviderQuotaService
+import com.wmobile.agent.command.CommandTaskManager
 import com.wmobile.agent.network.HeadlessWebViewEngine
 import com.wmobile.agent.runtime.DefaultSessionManager
 import com.wmobile.agent.tools.DefaultToolExecutor
@@ -40,8 +41,10 @@ class AgentApplication : Application() {
         val webFetchService = DeepSeekWebFetchService()
         val providerQuotaService = DefaultProviderQuotaService()
         val webViewEngine = HeadlessWebViewEngine()
+        val commandTaskManager = CommandTaskManager(this, applicationScope)
         val toolExecutor = DefaultToolExecutor(
             this,
+            commandTaskManager,
             searchConfigStore,
             webSearchService,
             webViewEngine,
@@ -56,6 +59,9 @@ class AgentApplication : Application() {
             globalDirectory = storageManager.globalDir,
             maxToolSteps = storageManager.maxToolSteps,
         )
+        commandTaskManager.onBackgroundTaskFinished = { completion ->
+            sessionManager.onBackgroundTaskFinished(completion)
+        }
         container = AppContainer(
             storageManager,
             shareManager,
@@ -63,6 +69,7 @@ class AgentApplication : Application() {
             repository,
             gateway,
             sessionManager,
+            commandTaskManager,
             searchConfigStore,
             webSearchService,
             fetchConfigStore,
@@ -76,8 +83,9 @@ class AgentApplication : Application() {
             combine(
                 sessionManager.activeSessionIds,
                 sessionManager.titleGenerationSessionIds,
-            ) { activeSessions, titleSessions ->
-                (activeSessions + titleSessions).size
+                commandTaskManager.runningTaskCount,
+            ) { activeSessions, titleSessions, backgroundTasks ->
+                (activeSessions + titleSessions).size + backgroundTasks
             }
                 .distinctUntilChanged()
                 .collect { taskCount ->

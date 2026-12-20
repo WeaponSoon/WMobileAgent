@@ -34,6 +34,10 @@ import com.wmobile.agent.domain.WebFetchConfigStore
 import com.wmobile.agent.domain.WebSearchConfigStatus
 import com.wmobile.agent.domain.WebSearchConfigStore
 import com.wmobile.agent.domain.isValidHttpUrl
+import com.wmobile.agent.command.BackgroundTaskInfo
+import com.wmobile.agent.command.BackgroundTaskOutput
+import com.wmobile.agent.command.BackgroundTaskStatus
+import com.wmobile.agent.command.CommandTaskManager
 import com.wmobile.agent.network.ModelGateway
 import com.wmobile.agent.network.ProviderQuotaService
 import com.wmobile.agent.network.WebFetchCallResult
@@ -196,6 +200,7 @@ data class FileBrowserSession(
 class AgentViewModel(
     private val repository: AgentRepository,
     private val sessionManager: SessionManager,
+    private val commandTaskManager: CommandTaskManager,
     private val storageManager: StorageManager,
     private val gateway: ModelGateway,
     private val fileBrowser: FileBrowserRepository,
@@ -271,6 +276,7 @@ class AgentViewModel(
 
     val activeSessionIds: StateFlow<Set<String>> = sessionManager.activeSessionIds
     val titleGenerationSessionIds: StateFlow<Set<String>> = sessionManager.titleGenerationSessionIds
+    val backgroundTasks: StateFlow<List<BackgroundTaskInfo>> = commandTaskManager.backgroundTasks
 
     private val _selectedSessionId = MutableStateFlow<String?>(null)
     val selectedSessionId: StateFlow<String?> = _selectedSessionId.asStateFlow()
@@ -857,6 +863,27 @@ class AgentViewModel(
         runCatching { sessionManager.stop(sessionId) }
             .onFailure { toast("停止运行失败：${it.message ?: "未知错误"}") }
     }
+
+    fun killBackgroundTask(taskId: String) {
+        viewModelScope.launch {
+            try {
+                val info = commandTaskManager.killTask(taskId)
+                if (info == null) {
+                    toast("后台任务不存在")
+                } else if (info.status == BackgroundTaskStatus.KILLED) {
+                    toast("已结束后台任务：${info.id}")
+                } else {
+                    toast("后台任务状态：${info.id}（${info.status.name.lowercase()}）")
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _snackbarEvents.tryEmit("结束后台任务失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun getBackgroundTaskOutput(taskId: String, maxChars: Int = 20_000): BackgroundTaskOutput? =
+        commandTaskManager.getTaskOutput(taskId, maxChars)
 
     fun compressSession(sessionId: String) {
         viewModelScope.launch {

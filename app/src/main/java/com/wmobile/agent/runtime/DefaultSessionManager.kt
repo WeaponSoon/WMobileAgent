@@ -22,6 +22,8 @@ import com.wmobile.agent.network.ChatEvent
 import com.wmobile.agent.network.ModelGateway
 import com.wmobile.agent.network.ModelGatewayException
 import com.wmobile.agent.network.ReasoningReplayPolicy
+import com.wmobile.agent.command.BackgroundTaskCompletion
+import com.wmobile.agent.command.BackgroundTaskStatus
 import com.wmobile.agent.tools.ToolContext
 import com.wmobile.agent.tools.ToolDefinition
 import com.wmobile.agent.tools.ToolExecutor
@@ -81,6 +83,10 @@ class DefaultSessionManager(
         _titleGenerationEvents.asSharedFlow()
     private val _activeSessionIds = MutableStateFlow<Set<String>>(emptySet())
     override val activeSessionIds: StateFlow<Set<String>> = _activeSessionIds.asStateFlow()
+
+    private val activeTurnSessions = mutableSetOf<String>()
+    private val scheduledNotificationSessions = mutableSetOf<String>()
+    private val pendingBackgroundNotifications = mutableMapOf<String, MutableList<BackgroundTaskCompletion>>()
 
     override fun sendMessage(sessionId: String, draft: UserMessageDraft): Job =
         launchSessionTask(sessionId) {
@@ -207,8 +213,168 @@ class DefaultSessionManager(
         return job
     }
 
+    fun onBackgroundTaskFinished(completion: BackgroundTaskCompletion) {
+        val sessionId = completion.info.sessionId
+        if (sessionId.isBlank()) return
+        synchronized(stateLock) {
+            pendingBackgroundNotifications
+                .getOrPut(sessionId) { mutableListOf() }
+                .add(completion)
+        }
+        scheduleBackgroundNotificationDelivery(sessionId)
+    }
+
+    private fun scheduleBackgroundNotificationDelivery(sessionId: String) {
+        val shouldLaunch = synchronized(stateLock) {
+            when {
+                sessionId in activeTurnSessions -> false
+                sessionId in scheduledNotificationSessions -> false
+                pendingBackgroundNotifications[sessionId].isNullOrEmpty() -> false
+                else -> {
+                    scheduledNotificationSessions.add(sessionId)
+                    true
+                }
+            }
+        }
+        if (!shouldLaunch) return
+        val job = launchSessionTask(sessionId) {
+            deliverBackgroundNotificationsTurn(sessionId)
+        }
+        job.invokeOnCompletion {
+            val reschedule = synchronized(stateLock) {
+                scheduledNotificationSessions.remove(sessionId)
+                sessionId !in activeTurnSessions &&
+                    !pendingBackgroundNotifications[sessionId].isNullOrEmpty()
+            }
+            if (reschedule) scheduleBackgroundNotificationDelivery(sessionId)
+        }
+    }
+
+    private fun markTurnActive(sessionId: String) {
+        synchronized(stateLock) { activeTurnSessions.add(sessionId) }
+    }
+
+    private fun finishTurn(sessionId: String) {
+        val shouldSchedule = synchronized(stateLock) {
+            activeTurnSessions.remove(sessionId)
+            sessionId !in scheduledNotificationSessions &&
+                !pendingBackgroundNotifications[sessionId].isNullOrEmpty()
+        }
+        if (shouldSchedule) scheduleBackgroundNotificationDelivery(sessionId)
+    }
+
+    private suspend fun drainPendingBackgroundNotifications(sessionId: String): Int {
+        val completions = synchronized(stateLock) {
+            val list = pendingBackgroundNotifications[sessionId].orEmpty().toList()
+            pendingBackgroundNotifications.remove(sessionId)
+            list
+        }
+        if (completions.isEmpty()) return 0
+        withContext(NonCancellable) {
+            completions.forEach { completion ->
+                repository.appendMessage(
+                    Message(
+                        sessionId = sessionId,
+                        role = MessageRole.USER,
+                        content = buildBackgroundTaskNotificationContent(completion),
+                        status = MessageStatus.COMPLETE,
+                        createdAt = System.currentTimeMillis(),
+                    )
+                )
+            }
+        }
+        return completions.size
+    }
+
+    private fun dropPendingBackgroundNotifications(sessionId: String) {
+        synchronized(stateLock) { pendingBackgroundNotifications.remove(sessionId) }
+    }
+
+    private fun buildBackgroundTaskNotificationContent(completion: BackgroundTaskCompletion): String {
+        val info = completion.info
+        val statusLabel = when (info.status) {
+            BackgroundTaskStatus.RUNNING -> "运行中"
+            BackgroundTaskStatus.COMPLETED -> "已完成"
+            BackgroundTaskStatus.FAILED -> "失败"
+            BackgroundTaskStatus.KILLED -> "已终止"
+        }
+        val output = completion.output.trim()
+        val limitedOutput = if (output.length > MAX_BACKGROUND_NOTIFICATION_CHARS) {
+            output.take(MAX_BACKGROUND_NOTIFICATION_CHARS) +
+                "\n…（输出已截断，共 ${output.length} 字符；可调用 background_task_output 查看完整输出）"
+        } else {
+            output
+        }
+        return buildString {
+            appendLine("【后台任务通知】（系统自动插入，非用户输入）")
+            appendLine("任务ID：${info.id}")
+            appendLine("工具：${info.toolName}")
+            if (info.description.isNotBlank()) appendLine("任务描述：${info.description}")
+            appendLine("状态：$statusLabel")
+            info.exitCode?.let { appendLine("退出码：$it") }
+            appendLine("结果输出：")
+            append(limitedOutput.ifEmpty { "（无输出）" })
+            appendLine()
+            append("请根据后台任务结果继续处理；如需完整输出可调用 background_task_output。")
+        }
+    }
+
+    private suspend fun deliverBackgroundNotificationsTurn(sessionId: String) {
+        markTurnActive(sessionId)
+        try {
+            val session = repository.getSession(sessionId)
+            if (session == null || session.archived) {
+                dropPendingBackgroundNotifications(sessionId)
+                return
+            }
+            recoverInterruptedToolCalls(sessionId)
+            val model = repository.getModel(session.modelId)
+            if (model == null) {
+                dropPendingBackgroundNotifications(sessionId)
+                appendSystemError(sessionId, "无法处理后台任务通知：未找到模型配置（${session.modelId}）")
+                return
+            }
+            val provider = repository.getProvider(model.providerId)
+            if (provider == null) {
+                dropPendingBackgroundNotifications(sessionId)
+                appendSystemError(sessionId, "无法处理后台任务通知：未找到供应商配置（${model.providerId}）")
+                return
+            }
+            val workspace = repository.getWorkspace(session.workspaceId)
+            if (workspace == null) {
+                dropPendingBackgroundNotifications(sessionId)
+                appendSystemError(sessionId, "无法处理后台任务通知：未找到工作区（${session.workspaceId}）")
+                return
+            }
+            val effectiveWorkspace = resolveWorkspaceForSession(workspace)
+            val tools = toolExecutor.definitions()
+            val toolContext = ToolContext(effectiveWorkspace, sessionId)
+            val systemPrompt = buildSystemPrompt(workspace, effectiveWorkspace, tools)
+            val activeSession = syncInstructionReminders(session, effectiveWorkspace)
+            val injected = drainPendingBackgroundNotifications(sessionId)
+            if (injected == 0) return
+            executeConversationRounds(
+                sessionId = sessionId,
+                model = model,
+                provider = provider,
+                effectiveWorkspace = effectiveWorkspace,
+                tools = tools,
+                toolContext = toolContext,
+                systemPrompt = systemPrompt,
+                initialSession = activeSession,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            dropPendingBackgroundNotifications(sessionId)
+            appendSystemError(sessionId, "处理后台任务通知失败：${friendlyError(t)}")
+        } finally {
+            finishTurn(sessionId)
+        }
+    }
+
     private suspend fun runSendMessage(sessionId: String, draft: UserMessageDraft) {
-        var currentStream: AssistantStream? = null
+        markTurnActive(sessionId)
         try {
             val session = repository.getSession(sessionId)
             if (session == null) {
@@ -240,7 +406,7 @@ class DefaultSessionManager(
             val toolContext = ToolContext(effectiveWorkspace, sessionId)
             val systemPrompt = buildSystemPrompt(workspace, effectiveWorkspace, tools)
 
-            var activeSession: Session = syncInstructionReminders(session, effectiveWorkspace)
+            val activeSession: Session = syncInstructionReminders(session, effectiveWorkspace)
             repository.appendMessage(
                 Message(
                     sessionId = sessionId,
@@ -251,160 +417,207 @@ class DefaultSessionManager(
                     createdAt = now,
                 ),
             )
+            executeConversationRounds(
+                sessionId = sessionId,
+                model = model,
+                provider = provider,
+                effectiveWorkspace = effectiveWorkspace,
+                tools = tools,
+                toolContext = toolContext,
+                systemPrompt = systemPrompt,
+                initialSession = activeSession,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            appendSystemError(sessionId, "处理消息失败：${friendlyError(t)}")
+        } finally {
+            finishTurn(sessionId)
+        }
+    }
 
-            var step = 0
-            while (step < ToolStepLimit.clamp(maxToolSteps.value)) {
-                step++
-                currentCoroutineContext().ensureActive()
-                activeSession = repository.getSession(sessionId) ?: activeSession
-                activeSession = syncInstructionReminders(activeSession, effectiveWorkspace)
-                val activeMessages = loadActiveMessages(sessionId, activeSession)
-                val apiMessages = buildList {
-                    add(ApiMessage(role = MessageRole.SYSTEM, content = systemPrompt))
-                    addAll(activeMessages.map { it.toApiMessage() })
-                }
+    private suspend fun executeConversationRounds(
+        sessionId: String,
+        model: ModelConfig,
+        provider: ProviderConfig,
+        effectiveWorkspace: Workspace,
+        tools: List<ToolDefinition>,
+        toolContext: ToolContext,
+        systemPrompt: String,
+        initialSession: Session,
+    ) {
+        var currentStream: AssistantStream? = null
+        try {
+            var activeSession = initialSession
+            while (true) {
+                val stepLimit = ToolStepLimit.clamp(maxToolSteps.value)
+                var step = 0
+                var finalWithoutTools = false
+                var endedWithError = false
+                while (step < stepLimit) {
+                    step++
+                    currentCoroutineContext().ensureActive()
+                    activeSession = repository.getSession(sessionId) ?: activeSession
+                    activeSession = syncInstructionReminders(activeSession, effectiveWorkspace)
+                    // 安全边界：每步模型请求前插入后台任务通知，位于上一步工具结果之后
+                    drainPendingBackgroundNotifications(sessionId)
+                    val activeMessages = loadActiveMessages(sessionId, activeSession)
+                    val apiMessages = buildList {
+                        add(ApiMessage(role = MessageRole.SYSTEM, content = systemPrompt))
+                        addAll(activeMessages.map { it.toApiMessage() })
+                    }
 
-                val assistantCreatedAt = System.currentTimeMillis()
-                val initialMessage = Message(
-                    sessionId = sessionId,
-                    role = MessageRole.ASSISTANT,
-                    status = MessageStatus.STREAMING,
-                    createdAt = assistantCreatedAt,
-                )
-                val messageId = repository.appendMessage(initialMessage)
-                val stream = AssistantStream(
-                    repository = repository,
-                    sessionId = sessionId,
-                    initialMessage = initialMessage.copy(id = messageId),
-                )
-                currentStream = stream
-                synchronized(stateLock) { activeStreams[messageId] = stream }
+                    val assistantCreatedAt = System.currentTimeMillis()
+                    val initialMessage = Message(
+                        sessionId = sessionId,
+                        role = MessageRole.ASSISTANT,
+                        status = MessageStatus.STREAMING,
+                        createdAt = assistantCreatedAt,
+                    )
+                    val messageId = repository.appendMessage(initialMessage)
+                    val stream = AssistantStream(
+                        repository = repository,
+                        sessionId = sessionId,
+                        initialMessage = initialMessage.copy(id = messageId),
+                    )
+                    currentStream = stream
+                    synchronized(stateLock) { activeStreams[messageId] = stream }
 
-                var stepSucceeded = false
-                var toolCalls: List<ToolCall> = emptyList()
-                val requestFingerprint = buildRequestFingerprint(
-                    provider = provider,
-                    model = model,
-                    tools = tools,
-                    systemPrompt = systemPrompt,
-                    reasoningLevel = activeSession.reasoningLevel,
-                )
-                try {
-                    gateway.streamChat(
+                    var stepSucceeded = false
+                    var toolCalls: List<ToolCall> = emptyList()
+                    val requestFingerprint = buildRequestFingerprint(
                         provider = provider,
                         model = model,
-                        messages = apiMessages,
                         tools = tools,
-                        sessionId = sessionId,
+                        systemPrompt = systemPrompt,
                         reasoningLevel = activeSession.reasoningLevel,
-                    ).collect { event ->
-                        when (event) {
-                            is ChatEvent.TextDelta -> {
-                                stream.appendText(event.text)
-                                stream.flushIfDue()
+                    )
+                    try {
+                        gateway.streamChat(
+                            provider = provider,
+                            model = model,
+                            messages = apiMessages,
+                            tools = tools,
+                            sessionId = sessionId,
+                            reasoningLevel = activeSession.reasoningLevel,
+                        ).collect { event ->
+                            when (event) {
+                                is ChatEvent.TextDelta -> {
+                                    stream.appendText(event.text)
+                                    stream.flushIfDue()
+                                }
+                                is ChatEvent.ReasoningDelta -> {
+                                    stream.appendReasoning(event.text)
+                                    stream.flushIfDue()
+                                }
+                                is ChatEvent.ToolCallDelta -> {
+                                    stream.applyToolCall(
+                                        index = event.index,
+                                        id = event.id,
+                                        name = event.name,
+                                        argumentsDelta = event.argumentsDelta,
+                                    )
+                                    stream.flushIfDue()
+                                }
+                                is ChatEvent.ProviderContent -> {
+                                    stream.setProviderContent(event.contentJson)
+                                    stream.flushIfDue(force = true)
+                                }
+                                is ChatEvent.Usage -> {
+                                    stream.setUsage(event.usage.copy(requestFingerprint = requestFingerprint))
+                                    stream.flushIfDue(force = true)
+                                }
+                                is ChatEvent.Finished -> Unit
                             }
-                            is ChatEvent.ReasoningDelta -> {
-                                stream.appendReasoning(event.text)
-                                stream.flushIfDue()
-                            }
-                            is ChatEvent.ToolCallDelta -> {
-                                stream.applyToolCall(
-                                    index = event.index,
-                                    id = event.id,
-                                    name = event.name,
-                                    argumentsDelta = event.argumentsDelta,
-                                )
-                                stream.flushIfDue()
-                            }
-                            is ChatEvent.ProviderContent -> {
-                                stream.setProviderContent(event.contentJson)
-                                stream.flushIfDue(force = true)
-                            }
-                            is ChatEvent.Usage -> {
-                                stream.setUsage(event.usage.copy(requestFingerprint = requestFingerprint))
-                                stream.flushIfDue(force = true)
-                            }
-                            is ChatEvent.Finished -> Unit
                         }
-                    }
-                    val snapshot = stream.markCompleted()
-                    withContext(NonCancellable) { runCatching { stream.persistFinal(snapshot) } }
-                    stepSucceeded = true
-                    toolCalls = stream.toolCallsSnapshot()
-                } catch (e: CancellationException) {
-                    val snapshot = stream.markStopped()
-                    withContext(NonCancellable) { runCatching { stream.persistFinal(snapshot) } }
-                    throw e
-                } catch (t: Throwable) {
-                    val snapshot = stream.markError(friendlyError(t))
-                    withContext(NonCancellable) { runCatching { stream.persistFinal(snapshot) } }
-                } finally {
-                    synchronized(stateLock) { activeStreams.remove(messageId) }
-                    if (currentStream === stream) currentStream = null
-                }
-
-                if (!stepSucceeded) {
-                    break
-                }
-
-                if (toolCalls.isEmpty()) {
-                    scheduleAutoTitleGeneration(sessionId)
-                    activeSession = maybeAutoCompress(sessionId, activeSession, model, provider)
-                    break
-                }
-
-                val toolAttachments = mutableListOf<Pair<String, Attachment>>()
-                for (call in toolCalls) {
-                    currentCoroutineContext().ensureActive()
-                    val result = try {
-                        toolExecutor.execute(call, toolContext)
+                        val snapshot = stream.markCompleted()
+                        withContext(NonCancellable) { runCatching { stream.persistFinal(snapshot) } }
+                        stepSucceeded = true
+                        toolCalls = stream.toolCallsSnapshot()
                     } catch (e: CancellationException) {
+                        val snapshot = stream.markStopped()
+                        withContext(NonCancellable) { runCatching { stream.persistFinal(snapshot) } }
                         throw e
                     } catch (t: Throwable) {
-                        ToolResult(
-                            content = "工具执行失败：${friendlyError(t)}",
-                            isError = true,
+                        val snapshot = stream.markError(friendlyError(t))
+                        withContext(NonCancellable) { runCatching { stream.persistFinal(snapshot) } }
+                    } finally {
+                        synchronized(stateLock) { activeStreams.remove(messageId) }
+                        if (currentStream === stream) currentStream = null
+                    }
+
+                    if (!stepSucceeded) {
+                        endedWithError = true
+                        break
+                    }
+
+                    if (toolCalls.isEmpty()) {
+                        finalWithoutTools = true
+                        break
+                    }
+
+                    val toolAttachments = mutableListOf<Pair<String, Attachment>>()
+                    for (call in toolCalls) {
+                        currentCoroutineContext().ensureActive()
+                        val result = try {
+                            toolExecutor.execute(call, toolContext)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            ToolResult(
+                                content = "工具执行失败：${friendlyError(t)}",
+                                isError = true,
+                            )
+                        }
+                        repository.appendMessage(
+                            Message(
+                                sessionId = sessionId,
+                                role = MessageRole.TOOL,
+                                content = result.content,
+                                toolCallId = call.id,
+                                toolName = call.name,
+                                toolArguments = call.argumentsJson,
+                                status = MessageStatus.COMPLETE,
+                                createdAt = System.currentTimeMillis(),
+                            ),
+                        )
+                        if (!result.isError && result.attachments.isNotEmpty()) {
+                            result.attachments.forEach { attachment ->
+                                toolAttachments.add(call.id to attachment)
+                            }
+                        }
+                    }
+                    if (toolAttachments.isNotEmpty()) {
+                        val reminderContent = buildString {
+                            appendLine("<system-reminder>")
+                            appendLine("以下图片由对应工具调用读取，已作为附件附在本消息中：")
+                            toolAttachments.forEach { (callId, attachment) ->
+                                appendLine("- callId: $callId, path: ${attachment.path}")
+                            }
+                            append("</system-reminder>")
+                        }
+                        repository.appendMessage(
+                            Message(
+                                sessionId = sessionId,
+                                role = MessageRole.USER,
+                                content = reminderContent,
+                                attachments = toolAttachments.map { it.second },
+                                status = MessageStatus.COMPLETE,
+                                createdAt = System.currentTimeMillis(),
+                            ),
                         )
                     }
-                    repository.appendMessage(
-                        Message(
-                            sessionId = sessionId,
-                            role = MessageRole.TOOL,
-                            content = result.content,
-                            toolCallId = call.id,
-                            toolName = call.name,
-                            toolArguments = call.argumentsJson,
-                            status = MessageStatus.COMPLETE,
-                            createdAt = System.currentTimeMillis(),
-                        ),
-                    )
-                    if (!result.isError && result.attachments.isNotEmpty()) {
-                        result.attachments.forEach { attachment ->
-                            toolAttachments.add(call.id to attachment)
-                        }
-                    }
+                    activeSession = maybeAutoCompress(sessionId, activeSession, model, provider)
                 }
-                if (toolAttachments.isNotEmpty()) {
-                    val reminderContent = buildString {
-                        appendLine("<system-reminder>")
-                        appendLine("以下图片由对应工具调用读取，已作为附件附在本消息中：")
-                        toolAttachments.forEach { (callId, attachment) ->
-                            appendLine("- callId: $callId, path: ${attachment.path}")
-                        }
-                        append("</system-reminder>")
-                    }
-                    repository.appendMessage(
-                        Message(
-                            sessionId = sessionId,
-                            role = MessageRole.USER,
-                            content = reminderContent,
-                            attachments = toolAttachments.map { it.second },
-                            status = MessageStatus.COMPLETE,
-                            createdAt = System.currentTimeMillis(),
-                        ),
-                    )
+                val injected = drainPendingBackgroundNotifications(sessionId)
+                if (finalWithoutTools && injected > 0 && !endedWithError) {
+                    continue
                 }
-                activeSession = maybeAutoCompress(sessionId, activeSession, model, provider)
+                if (finalWithoutTools) {
+                    scheduleAutoTitleGeneration(sessionId)
+                    activeSession = maybeAutoCompress(sessionId, activeSession, model, provider)
+                }
+                break
             }
         } catch (e: CancellationException) {
             currentStream?.let { stream ->
@@ -413,8 +626,6 @@ class DefaultSessionManager(
                 synchronized(stateLock) { activeStreams.remove(stream.messageId) }
             }
             throw e
-        } catch (t: Throwable) {
-            appendSystemError(sessionId, "处理消息失败：${friendlyError(t)}")
         } finally {
             currentStream?.let { stream ->
                 synchronized(stateLock) { activeStreams.remove(stream.messageId) }
@@ -1462,6 +1673,7 @@ class DefaultSessionManager(
         private const val TITLE_MAX_OUTPUT_TOKENS = 1024
         private const val MAX_TITLE_SOURCE_CHARS = 4000
         private const val MAX_TITLE_LENGTH = 40
+        private const val MAX_BACKGROUND_NOTIFICATION_CHARS = 12_000
         private val HEX_CHARS = "0123456789abcdef".toCharArray()
         private val instructionJson = Json {
             encodeDefaults = true

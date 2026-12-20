@@ -6,6 +6,7 @@ import com.wmobile.agent.data.StorageManager
 import com.wmobile.agent.domain.AgentRepository
 import com.wmobile.agent.domain.WebFetchConfigStore
 import com.wmobile.agent.domain.WebSearchConfigStore
+import com.wmobile.agent.command.CommandTaskManager
 import com.wmobile.agent.network.HeadlessWebViewEngine
 import com.wmobile.agent.network.ModelGateway
 import com.wmobile.agent.network.ProviderQuotaService
@@ -21,6 +22,7 @@ data class AppContainer(
     val repository: AgentRepository,
     val gateway: ModelGateway,
     val sessionManager: SessionManager,
+    val commandTaskManager: CommandTaskManager,
     val searchConfigStore: WebSearchConfigStore,
     val webSearchService: WebSearchService,
     val fetchConfigStore: WebFetchConfigStore,

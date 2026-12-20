@@ -111,6 +111,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     val fontScalePreference by viewModel.fontScalePreference.collectAsStateWithLifecycle()
     val maxToolSteps by viewModel.maxToolSteps.collectAsStateWithLifecycle()
     val providerQuotas by viewModel.providerQuotas.collectAsStateWithLifecycle()
+    val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
 
     DisposableEffect(Unit) {
         viewModel.setProviderQuotaVisible(true)
@@ -123,6 +124,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     var deleteTarget by remember { mutableStateOf<ProviderConfig?>(null) }
     var showWebSearchSettings by rememberSaveable { mutableStateOf(false) }
     var showWebFetchSettings by rememberSaveable { mutableStateOf(false) }
+    var showBackgroundTasks by rememberSaveable { mutableStateOf(false) }
     var showDefaultModelDialog by rememberSaveable { mutableStateOf(false) }
     var showFontScaleDialog by rememberSaveable { mutableStateOf(false) }
     var showMaxToolStepsDialog by rememberSaveable { mutableStateOf(false) }
@@ -133,7 +135,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     }
 
     BackHandler(
-        enabled = editingProvider != null || showWebSearchSettings || showWebFetchSettings,
+        enabled = editingProvider != null || showWebSearchSettings || showWebFetchSettings || showBackgroundTasks,
     ) {
         when {
             editingProvider != null -> {
@@ -142,6 +144,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
             }
             showWebSearchSettings -> showWebSearchSettings = false
             showWebFetchSettings -> showWebFetchSettings = false
+            showBackgroundTasks -> showBackgroundTasks = false
         }
     }
 
@@ -174,6 +177,11 @@ fun ProviderScreen(viewModel: AgentViewModel) {
             state = webFetchConfig,
             testState = webFetchTestState,
             onBack = { showWebFetchSettings = false },
+        )
+    } else if (showBackgroundTasks) {
+        BackgroundTasksScreen(
+            viewModel = viewModel,
+            onBack = { showBackgroundTasks = false },
         )
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -218,6 +226,12 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     MaxToolStepsCard(
                         maxToolSteps = maxToolSteps,
                         onClick = { showMaxToolStepsDialog = true },
+                    )
+                }
+                item {
+                    BackgroundTasksCard(
+                        tasks = backgroundTasks,
+                        onClick = { showBackgroundTasks = true },
                     )
                 }
                 item { SettingsSectionTitle("网络服务") }

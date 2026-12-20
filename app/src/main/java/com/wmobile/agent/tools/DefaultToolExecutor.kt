@@ -4,6 +4,7 @@ import android.content.Context
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.domain.WebFetchConfigStore
 import com.wmobile.agent.domain.WebSearchConfigStore
+import com.wmobile.agent.command.CommandTaskManager
 import com.wmobile.agent.network.HeadlessWebViewEngine
 import com.wmobile.agent.network.WebFetchService
 import com.wmobile.agent.network.WebSearchService
@@ -13,6 +14,7 @@ import kotlinx.serialization.json.JsonObject
 
 internal fun defaultAgentTools(
     context: Context,
+    commandTaskManager: CommandTaskManager,
     searchConfigStore: WebSearchConfigStore,
     webSearchService: WebSearchService,
     webViewEngine: HeadlessWebViewEngine,
@@ -26,8 +28,11 @@ internal fun defaultAgentTools(
     ReplaceTextTool(),
     DeleteFileTool(),
     ListFilesTool(),
-    PythonExecTool(context),
-    GitTool(context),
+    PythonExecTool(context, commandTaskManager),
+    GitTool(context, commandTaskManager),
+    BackgroundTaskWaitTool(commandTaskManager),
+    BackgroundTaskOutputTool(commandTaskManager),
+    BackgroundTaskKillTool(commandTaskManager),
     WebProviderStatusTool(fetchConfigStore, searchConfigStore),
     WebSearchTool(searchConfigStore, webSearchService),
     WebFetchTool(webViewEngine, fetchConfigStore, webFetchService),
@@ -35,6 +40,7 @@ internal fun defaultAgentTools(
 
 class DefaultToolExecutor(
     context: Context,
+    commandTaskManager: CommandTaskManager,
     searchConfigStore: WebSearchConfigStore,
     webSearchService: WebSearchService,
     webViewEngine: HeadlessWebViewEngine,
@@ -42,6 +48,7 @@ class DefaultToolExecutor(
     webFetchService: WebFetchService,
     private val tools: List<AgentTool> = defaultAgentTools(
         context,
+        commandTaskManager,
         searchConfigStore,
         webSearchService,
         webViewEngine,
@@ -88,6 +95,7 @@ class DefaultToolExecutor(
     companion object {
         fun defaultTools(
             context: Context,
+            commandTaskManager: CommandTaskManager,
             searchConfigStore: WebSearchConfigStore,
             webSearchService: WebSearchService,
             webViewEngine: HeadlessWebViewEngine,
@@ -95,6 +103,7 @@ class DefaultToolExecutor(
             webFetchService: WebFetchService,
         ): List<AgentTool> = defaultAgentTools(
             context,
+            commandTaskManager,
             searchConfigStore,
             webSearchService,
             webViewEngine,

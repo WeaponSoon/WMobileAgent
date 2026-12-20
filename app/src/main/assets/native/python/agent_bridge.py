@@ -18,7 +18,35 @@ def _limit(text):
     return text
 
 
-def run_script(script, workspace):
+class _Tee:
+    def __init__(self, buffer, live):
+        self._buffer = buffer
+        self._live = live
+        self.encoding = getattr(buffer, "encoding", "utf-8")
+
+    def write(self, text):
+        self._buffer.write(text)
+        if text and self._live is not None:
+            try:
+                self._live.write(text)
+                self._live.flush()
+            except Exception:
+                pass
+        return len(text)
+
+    def flush(self):
+        self._buffer.flush()
+        if self._live is not None:
+            try:
+                self._live.flush()
+            except Exception:
+                pass
+
+    def isatty(self):
+        return False
+
+
+def run_script(script, workspace, stream_live=False):
     """在工作区目录内执行脚本，返回包含 stdout/stderr/error 的 JSON 字符串。"""
     stdout = io.StringIO()
     stderr = io.StringIO()
@@ -26,6 +54,9 @@ def run_script(script, workspace):
     error = None
 
     ws = str(workspace).strip() if workspace else ""
+    live = (getattr(sys, "__stderr__", None) or sys.stderr) if stream_live else None
+    out_target = _Tee(stdout, live) if live is not None else stdout
+    err_target = _Tee(stderr, live) if live is not None else stderr
     with _LOCK:
         old_cwd = None
         path_added = False
@@ -43,7 +74,7 @@ def run_script(script, workspace):
                 "__file__": os.path.join(ws, "<python_exec>") if ws else "<python_exec>",
                 "__package__": None,
             }
-            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with contextlib.redirect_stdout(out_target), contextlib.redirect_stderr(err_target):
                 try:
                     code = compile(str(script), "<python_exec>", "exec")
                     exec(code, namespace, namespace)

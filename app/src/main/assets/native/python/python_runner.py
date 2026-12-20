@@ -10,6 +10,7 @@ def main():
     result = agent_bridge.run_script(
         str(request.get("script", "")),
         str(request.get("workspace", "")),
+        stream_live=True,
     )
     sys.stdout.write(result)
     sys.stdout.flush()
