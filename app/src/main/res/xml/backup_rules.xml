@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Git 凭据由 Android Keystore 加密，密钥不可备份；同时显式排除凭据文件 -->
+    <exclude domain="sharedpref" path="git_credentials.xml" />
+</full-backup-content>

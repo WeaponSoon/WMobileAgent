@@ -37,6 +37,7 @@ class NativeRuntime private constructor(context: Context) {
     val rootDir = File(appContext.filesDir, ROOT_DIR_NAME)
     val nativeDir = File(appContext.applicationInfo.nativeLibraryDir)
     val launcher: File = File(nativeDir, "libnative_launcher.so")
+    val askpassHelper: File = File(nativeDir, "libnative_git_askpass.so")
 
     private val homeDir = File(rootDir, "home")
     private val tmpDir = File(rootDir, "tmp")
@@ -56,6 +57,16 @@ class NativeRuntime private constructor(context: Context) {
 
     @Volatile
     private var cachedGit: GitRuntime? = null
+
+    init {
+        // 进程启动时清理上次异常退出可能遗留的一次性 askpass 凭据文件。
+        runCatching {
+            tmpDir.mkdirs()
+            tmpDir.listFiles()
+                ?.filter { it.name.startsWith(GIT_ASKPASS_PREFIX) && it.name.endsWith(".cred") }
+                ?.forEach { it.delete() }
+        }
+    }
 
     suspend fun pythonRuntime(): PythonRuntime {
         cachedPython?.let { return it }
@@ -288,6 +299,7 @@ class NativeRuntime private constructor(context: Context) {
         private const val TAG = "NativeRuntime"
         private const val ROOT_DIR_NAME = "native-runtime"
         private const val ASSET_DIR = "native"
+        const val GIT_ASKPASS_PREFIX = "git-askpass-"
         private const val RUNTIME_VERSION = "native-runtime-2026-12-21.3"
 
         @Volatile

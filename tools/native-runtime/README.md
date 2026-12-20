@@ -21,3 +21,13 @@ $cc -O2 -fPIE -pie -Wl,-z,max-page-size=16384 -o app/src/main/jniLibs/arm64-v8a/
 
 It creates a new session/process group, installs a parent-death signal, and
 kills the whole process group when terminated.
+
+`git_askpass.c` is compiled to `libnative_git_askpass.so` and used as
+`GIT_ASKPASS` for HTTPS credentials supplied by the app. It matches the prompt
+URL's exact scheme/host/port against a short-lived private credentials file
+passed via `WMOBILE_GIT_ASKPASS_FILE`:
+
+```
+cc = $ANDROID_HOME/ndk/<version>/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android26-clang
+$cc -O2 -fPIE -pie -Wl,-z,max-page-size=16384 -o app/src/main/jniLibs/arm64-v8a/libnative_git_askpass.so git_askpass.c
+```

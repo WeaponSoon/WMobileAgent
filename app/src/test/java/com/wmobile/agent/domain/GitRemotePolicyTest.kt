@@ -1,6 +1,8 @@
 package com.wmobile.agent.domain
 
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -77,4 +79,39 @@ class GitRemotePolicyTest {
             assertNotNull("expected rejected: $url", GitRemotePolicy.validate(url, allowCleartext = true))
         }
     }
+    @Test
+    fun parsesAuthTargetsAndRejectsEmbeddedCredentials() = runBlocking {
+        val https = GitRemotePolicy.authTarget("https://GitHub.com:443/org/repo.git")
+        assertNotNull(https)
+        assertEquals("https", https!!.scheme)
+        assertEquals("github.com", https.host)
+        assertEquals(443, https.port)
+        assertEquals("https://github.com", https.displayOrigin)
+
+        val customPort = GitRemotePolicy.authTarget("http://10.0.2.2:18080/repo.git")
+        assertEquals("http://10.0.2.2:18080", customPort!!.displayOrigin)
+
+        val ipv6 = GitRemotePolicy.authTarget("https://[::1]:8443/repo.git")
+        assertEquals("::1", ipv6!!.host)
+        assertEquals(8443, ipv6.port)
+
+        assertTrue(GitRemotePolicy.hasEmbeddedCredentials("https://user:secret@github.com/org/repo.git"))
+        assertFalse(GitRemotePolicy.hasEmbeddedCredentials("https://github.com/org/repo.git"))
+        assertEquals(
+            "alice",
+            GitRemotePolicy.usernameFromUrl("https://alice@github.com/org/repo.git"),
+        )
+        assertNotNull(
+            GitRemotePolicy.validate("https://user:secret@github.com/org/repo.git", allowCleartext = false),
+        )
+    }
+
+    @Test
+    fun sanitizeRemovesQueryAndFragment() {
+        val sanitized = GitRemotePolicy.sanitizeForMessage(
+            "https://github.com/org/repo.git?token=secret#frag",
+        )
+        assertEquals("https://github.com/org/repo.git", sanitized)
+    }
+
 }

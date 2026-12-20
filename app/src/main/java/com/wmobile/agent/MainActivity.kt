@@ -96,6 +96,7 @@ private class AgentViewModelFactory(private val container: AppContainer) : ViewM
             container.repository,
             container.sessionManager,
             container.commandTaskManager,
+            container.gitAuthManager,
             container.gitCommandService,
             container.storageManager,
             container.gateway,

@@ -112,6 +112,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     val maxToolSteps by viewModel.maxToolSteps.collectAsStateWithLifecycle()
     val providerQuotas by viewModel.providerQuotas.collectAsStateWithLifecycle()
     val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
+    val gitCredentials by viewModel.gitCredentials.collectAsStateWithLifecycle()
 
     DisposableEffect(Unit) {
         viewModel.setProviderQuotaVisible(true)
@@ -125,6 +126,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     var showWebSearchSettings by rememberSaveable { mutableStateOf(false) }
     var showWebFetchSettings by rememberSaveable { mutableStateOf(false) }
     var showBackgroundTasks by rememberSaveable { mutableStateOf(false) }
+    var showGitCredentials by rememberSaveable { mutableStateOf(false) }
     var showDefaultModelDialog by rememberSaveable { mutableStateOf(false) }
     var showFontScaleDialog by rememberSaveable { mutableStateOf(false) }
     var showMaxToolStepsDialog by rememberSaveable { mutableStateOf(false) }
@@ -135,7 +137,8 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     }
 
     BackHandler(
-        enabled = editingProvider != null || showWebSearchSettings || showWebFetchSettings || showBackgroundTasks,
+        enabled = editingProvider != null || showWebSearchSettings || showWebFetchSettings ||
+            showBackgroundTasks || showGitCredentials,
     ) {
         when {
             editingProvider != null -> {
@@ -145,6 +148,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
             showWebSearchSettings -> showWebSearchSettings = false
             showWebFetchSettings -> showWebFetchSettings = false
             showBackgroundTasks -> showBackgroundTasks = false
+            showGitCredentials -> showGitCredentials = false
         }
     }
 
@@ -182,6 +186,11 @@ fun ProviderScreen(viewModel: AgentViewModel) {
         BackgroundTasksScreen(
             viewModel = viewModel,
             onBack = { showBackgroundTasks = false },
+        )
+    } else if (showGitCredentials) {
+        GitCredentialsScreen(
+            viewModel = viewModel,
+            onBack = { showGitCredentials = false },
         )
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -232,6 +241,12 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     BackgroundTasksCard(
                         tasks = backgroundTasks,
                         onClick = { showBackgroundTasks = true },
+                    )
+                }
+                item {
+                    GitCredentialsCard(
+                        credentials = gitCredentials,
+                        onClick = { showGitCredentials = true },
                     )
                 }
                 item { SettingsSectionTitle("网络服务") }

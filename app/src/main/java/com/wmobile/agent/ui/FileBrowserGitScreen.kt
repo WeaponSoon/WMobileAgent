@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.Alignment
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wmobile.agent.command.GitCommandParser
 import kotlinx.coroutines.launch
 
@@ -63,6 +65,8 @@ internal fun FileBrowserGitScreen(
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
     var customCommand by rememberSaveable { mutableStateOf("") }
     var customError by remember { mutableStateOf<String?>(null) }
+    var showCredentialsDialog by remember { mutableStateOf(false) }
+    val gitCredentials by viewModel.gitCredentials.collectAsStateWithLifecycle()
 
     fun runGit(label: String, args: List<String>, clearCommitOnSuccess: Boolean = false) {
         if (busy) return
@@ -310,6 +314,18 @@ internal fun FileBrowserGitScreen(
                             Text("清空")
                         }
                     }
+                    TextButton(
+                        onClick = { showCredentialsDialog = true },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            if (gitCredentials.isEmpty()) {
+                                "管理 Git 凭据"
+                            } else {
+                                "管理 Git 凭据（已保存 ${gitCredentials.size} 个）"
+                            }
+                        )
+                    }
                 }
             }
 
@@ -345,5 +361,12 @@ internal fun FileBrowserGitScreen(
             }
             Spacer(Modifier.height(2.dp))
         }
+    }
+
+    if (showCredentialsDialog) {
+        GitCredentialsQuickDialog(
+            viewModel = viewModel,
+            onDismiss = { showCredentialsDialog = false },
+        )
     }
 }

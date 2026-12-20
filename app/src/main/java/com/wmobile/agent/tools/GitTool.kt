@@ -1,10 +1,18 @@
 package com.wmobile.agent.tools
 
 import android.content.Context
+import com.wmobile.agent.domain.GitAuthSource
+import com.wmobile.agent.domain.GitAuthTarget
 import com.wmobile.agent.domain.GitRemotePolicy
+import com.wmobile.agent.command.AskpassSession
 import com.wmobile.agent.command.CommandTaskManager
 import com.wmobile.agent.command.CommandTaskOutcome
 import com.wmobile.agent.command.CommandTaskSpec
+import com.wmobile.agent.command.GitAuthAttempt
+import com.wmobile.agent.command.GitAuthFailureDetector
+import com.wmobile.agent.command.GitAuthManager
+import com.wmobile.agent.command.GitAuthPolicy
+import com.wmobile.agent.command.GitCaller
 import com.wmobile.agent.command.NativeProcessResult
 import com.wmobile.agent.command.NativeRuntime
 import com.wmobile.agent.command.TaskTimeoutBehavior
@@ -17,6 +25,7 @@ import java.util.Locale
 class GitTool(
     context: Context,
     private val taskManager: CommandTaskManager,
+    private val authManager: GitAuthManager,
 ) : AgentTool {
     private val runtime = NativeRuntime.get(context.applicationContext)
 
@@ -36,7 +45,9 @@ class GitTool(
             "超时可用 timeoutMs 调整（默认本地 30 秒、网络 120 秒，最大 600 秒）；" +
             "onTimeout 控制超时行为：terminate（默认）终止整个进程组并返回超时错误；background 转入后台继续执行并立即返回后台任务ID和当前输出，" +
             "之后可用 background_task_wait / background_task_output / background_task_kill 操作，任务完成后系统会自动插入用户消息通知结果。" +
-            "工作区仅通过 SAF 授权且未授予“所有文件访问权限”时，Git 无法直接访问工作区文件，会返回明确错误。",
+            "工作区仅通过 SAF 授权且未授予“所有文件访问权限”时，Git 无法直接访问工作区文件，会返回明确错误。" +
+            "需要远程鉴权的 HTTPS 操作会暂停工具并向用户弹出 Git 鉴权窗口；模型不会看到用户输入的凭据，也不能在 url/args 中嵌入用户名或 Token。" +
+            "如果用户取消或等待超时，工具会返回错误，请勿在未说明原因的情况下反复触发鉴权弹窗。",
         parameters = objectSchema(
             properties = mapOf(
                 "action" to stringEnumSchema(
@@ -259,6 +270,7 @@ class GitTool(
         val rawArgs = arguments.optionalStringList("args")
             ?: throw IllegalArgumentException("action=raw 需要 args 参数（本地 Git 子命令及参数数组）")
         if (rawArgs.isEmpty()) throw IllegalArgumentException("args 不能为空")
+        GitAuthPolicy.validateArgs(rawArgs)?.let { throw IllegalArgumentException(it) }
         val command = rawArgs.first().trim()
         if (command.startsWith("-")) {
             throw IllegalArgumentException("args 第一个元素必须是本地 Git 子命令，不能是选项")
@@ -316,8 +328,18 @@ class GitTool(
         if (!workingDir.isDirectory) {
             throw IllegalArgumentException("克隆目标目录的父目录不存在：${workingDir.absolutePath}")
         }
-        val outcome = runGit(execution, args, workingDir, "git clone")
-        return handleOutcome(outcome, execution)
+        val target = GitRemotePolicy.authTarget(url)
+        val authResult = runGitAuthenticated(
+            execution = execution,
+            args = args,
+            cwd = workingDir,
+            description = "git clone",
+            knownTargets = listOfNotNull(target),
+            knownRemoteUrls = if (target != null) mapOf(target to url) else emptyMap(),
+            allowCleartext = allowCleartext,
+            repoDisplay = pathArg ?: ".",
+        )
+        return handleAuthenticatedOutcome(authResult, execution)
     }
 
     private suspend fun doRemote(
@@ -383,8 +405,21 @@ class GitTool(
             if (action == "pull") args.add("--no-edit")
             if (remoteArg != null) args.add(remoteArg)
             if (branch != null) args.add(branch)
-            val outcome = runGit(execution, args, repoRoot, "git $action")
-            handleOutcome(outcome, execution)
+            val targets = urls.mapNotNull { GitRemotePolicy.authTarget(it) }.distinctBy { it.key }
+            val remoteUrls = urls.mapNotNull { url ->
+                GitRemotePolicy.authTarget(url)?.let { target -> target to url }
+            }.toMap()
+            val authResult = runGitAuthenticated(
+                execution = execution,
+                args = args,
+                cwd = repoRoot,
+                description = "git $action",
+                knownTargets = targets,
+                knownRemoteUrls = remoteUrls,
+                allowCleartext = allowCleartext,
+                repoDisplay = pathArg ?: ".",
+            )
+            handleAuthenticatedOutcome(authResult, execution)
         }
     }
 
@@ -474,7 +509,7 @@ class GitTool(
                 toolName = "git",
                 description = description,
                 executable = rt.executable,
-                args = listOf("-c", "safe.directory=*") + args,
+                args = listOf("-c", "safe.directory=*", "-c", "credential.helper=") + args,
                 environment = env,
                 workingDir = cwd,
                 timeoutMs = execution.timeoutMs,
@@ -483,6 +518,155 @@ class GitTool(
                 outputFormatter = ::formatGitTaskResult,
             )
         )
+    }
+
+    private data class AuthGitExecutionResult(
+        val outcome: CommandTaskOutcome? = null,
+        val immediateError: String? = null,
+        val failureHint: String? = null,
+        val sensitiveValues: List<String> = emptyList(),
+    )
+
+    private suspend fun runGitAuthenticated(
+        execution: GitExecution,
+        args: List<String>,
+        cwd: File,
+        description: String,
+        knownTargets: List<GitAuthTarget>,
+        knownRemoteUrls: Map<GitAuthTarget, String>,
+        allowCleartext: Boolean,
+        repoDisplay: String,
+        extraEnv: Map<String, String> = emptyMap(),
+    ): AuthGitExecutionResult {
+        val authResult = authManager.runWithAuth(
+            caller = GitCaller(GitAuthSource.AI_TOOL, execution.sessionId),
+            operationLabel = description,
+            repoDisplayPath = repoDisplay,
+            knownTargets = knownTargets,
+            knownRemoteUrls = knownRemoteUrls,
+            allowCleartext = allowCleartext,
+        ) { session ->
+            val outcome = runGitAttempt(
+                execution = execution,
+                args = args,
+                cwd = cwd,
+                description = description,
+                extraEnv = extraEnv,
+                session = session,
+            )
+            val attemptOutput = when (outcome) {
+                is CommandTaskOutcome.Completed -> rawResultOutput(outcome.result)
+                is CommandTaskOutcome.Failed -> outcome.message
+                is CommandTaskOutcome.Backgrounded -> outcome.partialOutput
+            }
+            GitAuthAttempt(
+                value = outcome,
+                output = attemptOutput,
+                failed = outcome is CommandTaskOutcome.Completed && !outcome.result.succeeded,
+                skipAuthInspection = outcome !is CommandTaskOutcome.Completed,
+            )
+        }
+        if (authResult.cancelled) {
+            val origin = authResult.cancelledTarget?.displayOrigin
+            val suffix = if (origin != null) "（$origin）" else ""
+            return AuthGitExecutionResult(
+                immediateError = "用户取消或等待 Git 身份验证超时$suffix，未执行后续 Git 操作",
+                sensitiveValues = authResult.sensitiveValues,
+            )
+        }
+        return AuthGitExecutionResult(
+            outcome = sanitizeOutcome(authResult.value, authResult.sensitiveValues),
+            failureHint = authResult.failureHint,
+            sensitiveValues = authResult.sensitiveValues,
+        )
+    }
+
+    private suspend fun runGitAttempt(
+        execution: GitExecution,
+        args: List<String>,
+        cwd: File,
+        description: String,
+        extraEnv: Map<String, String>,
+        session: AskpassSession,
+    ): CommandTaskOutcome {
+        val rt = runtime.gitRuntime()
+        val env = HashMap<String, String>(rt.environment)
+        env.putAll(defaultGitEnv())
+        env.putAll(extraEnv)
+        env.putAll(session.extraEnv)
+        val cleanup = session.handOff()
+        return try {
+            taskManager.execute(
+                CommandTaskSpec(
+                    sessionId = execution.sessionId,
+                    toolName = "git",
+                    description = description,
+                    executable = rt.executable,
+                    args = listOf("-c", "safe.directory=*", "-c", "credential.helper=") + args,
+                    environment = env,
+                    workingDir = cwd,
+                    timeoutMs = execution.timeoutMs,
+                    timeoutBehavior = execution.timeoutBehavior,
+                    outputLimitBytes = OUTPUT_LIMIT_BYTES,
+                    outputFormatter = { result ->
+                        GitAuthFailureDetector.redactSecrets(
+                            formatGitTaskResult(result),
+                            session.sensitiveValues,
+                        )
+                    },
+                    onFinished = cleanup,
+                )
+            )
+        } catch (t: Throwable) {
+            cleanup()
+            throw t
+        }
+    }
+
+    private fun sanitizeOutcome(
+        outcome: CommandTaskOutcome,
+        sensitiveValues: List<String>,
+    ): CommandTaskOutcome = when (outcome) {
+        is CommandTaskOutcome.Completed -> CommandTaskOutcome.Completed(
+            outcome.result.copy(
+                stdout = GitAuthFailureDetector.redactSecrets(outcome.result.stdout, sensitiveValues),
+                stderr = GitAuthFailureDetector.redactSecrets(outcome.result.stderr, sensitiveValues),
+                failureMessage = outcome.result.failureMessage?.let {
+                    GitAuthFailureDetector.redactSecrets(it, sensitiveValues)
+                },
+            )
+        )
+        is CommandTaskOutcome.Backgrounded -> outcome.copy(
+            partialOutput = GitAuthFailureDetector.redactSecrets(outcome.partialOutput, sensitiveValues),
+        )
+        is CommandTaskOutcome.Failed -> outcome.copy(
+            message = GitAuthFailureDetector.redactSecrets(outcome.message, sensitiveValues),
+        )
+    }
+
+    private fun rawResultOutput(result: NativeProcessResult): String = buildString {
+        result.failureMessage?.takeIf { it.isNotBlank() }?.let { appendLine("失败：$it") }
+        if (result.stdout.isNotBlank()) appendLine(result.stdout)
+        if (result.stderr.isNotBlank()) appendLine(result.stderr)
+        if (result.timedOut) appendLine("timed out")
+    }
+
+    private fun handleAuthenticatedOutcome(
+        authResult: AuthGitExecutionResult,
+        execution: GitExecution,
+        emptyMessage: String? = null,
+    ): ToolResult {
+        authResult.immediateError?.let { return ToolResult(it, isError = true) }
+        val outcome = authResult.outcome
+            ?: return ToolResult("Git 子进程没有返回结果", isError = true)
+        val base = handleOutcome(outcome, execution, emptyMessage)
+        val sanitized = GitAuthFailureDetector.redactSecrets(base.content, authResult.sensitiveValues)
+        val content = if (base.isError && authResult.failureHint != null) {
+            if (sanitized.isBlank()) authResult.failureHint else "$sanitized\n${authResult.failureHint}"
+        } else {
+            sanitized
+        }
+        return base.copy(content = content)
     }
 
     private suspend fun runGitForeground(

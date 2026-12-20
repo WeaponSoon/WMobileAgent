@@ -5,6 +5,7 @@ import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.domain.WebFetchConfigStore
 import com.wmobile.agent.domain.WebSearchConfigStore
 import com.wmobile.agent.command.CommandTaskManager
+import com.wmobile.agent.command.GitAuthManager
 import com.wmobile.agent.network.HeadlessWebViewEngine
 import com.wmobile.agent.network.WebFetchService
 import com.wmobile.agent.network.WebSearchService
@@ -15,6 +16,7 @@ import kotlinx.serialization.json.JsonObject
 internal fun defaultAgentTools(
     context: Context,
     commandTaskManager: CommandTaskManager,
+    gitAuthManager: GitAuthManager,
     searchConfigStore: WebSearchConfigStore,
     webSearchService: WebSearchService,
     webViewEngine: HeadlessWebViewEngine,
@@ -29,7 +31,7 @@ internal fun defaultAgentTools(
     DeleteFileTool(),
     ListFilesTool(),
     PythonExecTool(context, commandTaskManager),
-    GitTool(context, commandTaskManager),
+    GitTool(context, commandTaskManager, gitAuthManager),
     BackgroundTaskWaitTool(commandTaskManager),
     BackgroundTaskOutputTool(commandTaskManager),
     BackgroundTaskKillTool(commandTaskManager),
@@ -41,6 +43,7 @@ internal fun defaultAgentTools(
 class DefaultToolExecutor(
     context: Context,
     commandTaskManager: CommandTaskManager,
+    gitAuthManager: GitAuthManager,
     searchConfigStore: WebSearchConfigStore,
     webSearchService: WebSearchService,
     webViewEngine: HeadlessWebViewEngine,
@@ -49,6 +52,7 @@ class DefaultToolExecutor(
     private val tools: List<AgentTool> = defaultAgentTools(
         context,
         commandTaskManager,
+        gitAuthManager,
         searchConfigStore,
         webSearchService,
         webViewEngine,
@@ -96,6 +100,7 @@ class DefaultToolExecutor(
         fun defaultTools(
             context: Context,
             commandTaskManager: CommandTaskManager,
+            gitAuthManager: GitAuthManager,
             searchConfigStore: WebSearchConfigStore,
             webSearchService: WebSearchService,
             webViewEngine: HeadlessWebViewEngine,
@@ -104,6 +109,7 @@ class DefaultToolExecutor(
         ): List<AgentTool> = defaultAgentTools(
             context,
             commandTaskManager,
+            gitAuthManager,
             searchConfigStore,
             webSearchService,
             webViewEngine,

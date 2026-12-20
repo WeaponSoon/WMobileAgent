@@ -2,6 +2,7 @@ package com.wmobile.agent
 
 import android.app.Application
 import com.wmobile.agent.data.FileBrowserRepository
+import com.wmobile.agent.data.GitCredentialStore
 import com.wmobile.agent.data.RoomAgentRepository
 import com.wmobile.agent.data.RoomWebFetchConfigStore
 import com.wmobile.agent.data.RoomWebSearchConfigStore
@@ -12,6 +13,7 @@ import com.wmobile.agent.network.DeepSeekWebSearchService
 import com.wmobile.agent.network.DefaultModelGateway
 import com.wmobile.agent.network.DefaultProviderQuotaService
 import com.wmobile.agent.command.CommandTaskManager
+import com.wmobile.agent.command.GitAuthManager
 import com.wmobile.agent.command.GitCommandService
 import com.wmobile.agent.network.HeadlessWebViewEngine
 import com.wmobile.agent.runtime.DefaultSessionManager
@@ -43,10 +45,13 @@ class AgentApplication : Application() {
         val providerQuotaService = DefaultProviderQuotaService()
         val webViewEngine = HeadlessWebViewEngine()
         val commandTaskManager = CommandTaskManager(this, applicationScope)
-        val gitCommandService = GitCommandService(this, commandTaskManager)
+        val gitCredentialStore = GitCredentialStore(this)
+        val gitAuthManager = GitAuthManager(this, gitCredentialStore)
+        val gitCommandService = GitCommandService(this, commandTaskManager, gitAuthManager)
         val toolExecutor = DefaultToolExecutor(
             this,
             commandTaskManager,
+            gitAuthManager,
             searchConfigStore,
             webSearchService,
             webViewEngine,
@@ -72,6 +77,7 @@ class AgentApplication : Application() {
             gateway,
             sessionManager,
             commandTaskManager,
+            gitAuthManager,
             gitCommandService,
             searchConfigStore,
             webSearchService,
@@ -87,13 +93,18 @@ class AgentApplication : Application() {
                 sessionManager.activeSessionIds,
                 sessionManager.titleGenerationSessionIds,
                 commandTaskManager.runningTaskCount,
-            ) { activeSessions, titleSessions, backgroundTasks ->
-                (activeSessions + titleSessions).size + backgroundTasks
+                gitAuthManager.pendingRequests,
+            ) { activeSessions, titleSessions, backgroundTasks, pendingAuth ->
+                ((activeSessions + titleSessions).size + backgroundTasks) to pendingAuth.size
             }
                 .distinctUntilChanged()
-                .collect { taskCount ->
+                .collect { (taskCount, waitingAuthCount) ->
                     if (taskCount > 0) {
-                        AgentExecutionService.startOrUpdate(this@AgentApplication, taskCount)
+                        AgentExecutionService.startOrUpdate(
+                            this@AgentApplication,
+                            taskCount,
+                            waitingAuthCount,
+                        )
                     } else {
                         AgentExecutionService.stop(this@AgentApplication)
                     }

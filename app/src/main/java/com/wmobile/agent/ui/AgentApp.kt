@@ -138,6 +138,8 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
     val activeSessionIds by viewModel.activeSessionIds.collectAsStateWithLifecycle()
     val titleGenerationSessionIds by viewModel.titleGenerationSessionIds.collectAsStateWithLifecycle()
     val incomingShare by viewModel.incomingShare.collectAsStateWithLifecycle()
+    val pendingGitAuthRequests by viewModel.pendingGitAuthRequests.collectAsStateWithLifecycle()
+    val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -290,6 +292,24 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
                 }
             }
         }
+    }
+
+    val activeGitAuth = pendingGitAuthRequests.firstOrNull()
+    if (activeGitAuth != null) {
+        val sessionTitle = activeGitAuth.sessionId?.let { id ->
+            sessions.firstOrNull { it.id == id }?.title
+        }
+        GitAuthDialog(
+            request = activeGitAuth,
+            sessionTitle = sessionTitle,
+            pendingCount = pendingGitAuthRequests.size,
+            onSubmit = { decision ->
+                viewModel.submitGitAuthDecision(activeGitAuth.id, decision)
+            },
+            onCancel = {
+                viewModel.cancelGitAuthRequest(activeGitAuth.id)
+            },
+        )
     }
 }
 

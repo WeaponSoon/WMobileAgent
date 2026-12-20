@@ -15,6 +15,9 @@ import com.wmobile.agent.domain.AttachmentKind
 import com.wmobile.agent.domain.DiscoveredModel
 import com.wmobile.agent.domain.EndpointSecurityPolicy
 import com.wmobile.agent.domain.FontScalePreference
+import com.wmobile.agent.domain.GitAuthDecision
+import com.wmobile.agent.domain.GitAuthRequest
+import com.wmobile.agent.domain.GitCredentialSummary
 import com.wmobile.agent.domain.Message
 import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.ProviderConfig
@@ -38,6 +41,7 @@ import com.wmobile.agent.command.BackgroundTaskInfo
 import com.wmobile.agent.command.BackgroundTaskOutput
 import com.wmobile.agent.command.BackgroundTaskStatus
 import com.wmobile.agent.command.CommandTaskManager
+import com.wmobile.agent.command.GitAuthManager
 import com.wmobile.agent.command.GitCommandService
 import com.wmobile.agent.network.ModelGateway
 import com.wmobile.agent.network.ProviderQuotaService
@@ -207,6 +211,7 @@ class AgentViewModel(
     private val repository: AgentRepository,
     private val sessionManager: SessionManager,
     private val commandTaskManager: CommandTaskManager,
+    private val gitAuthManager: GitAuthManager,
     private val gitCommandService: GitCommandService,
     private val storageManager: StorageManager,
     private val gateway: ModelGateway,
@@ -284,6 +289,8 @@ class AgentViewModel(
     val activeSessionIds: StateFlow<Set<String>> = sessionManager.activeSessionIds
     val titleGenerationSessionIds: StateFlow<Set<String>> = sessionManager.titleGenerationSessionIds
     val backgroundTasks: StateFlow<List<BackgroundTaskInfo>> = commandTaskManager.backgroundTasks
+    val pendingGitAuthRequests: StateFlow<List<GitAuthRequest>> = gitAuthManager.pendingRequests
+    val gitCredentials: StateFlow<List<GitCredentialSummary>> = gitAuthManager.credentials
 
     private val _selectedSessionId = MutableStateFlow<String?>(null)
     val selectedSessionId: StateFlow<String?> = _selectedSessionId.asStateFlow()
@@ -1648,6 +1655,46 @@ class AgentViewModel(
 
     fun fileBrowserGitUnavailableMessage(session: FileBrowserSession): String? =
         resolveFileBrowserGitDirectory(session).exceptionOrNull()?.message
+
+    fun submitGitAuthDecision(requestId: Long, decision: GitAuthDecision) {
+        if (!gitAuthManager.submitDecision(requestId, decision)) {
+            toast("Git 鉴权请求已结束或不存在")
+        }
+    }
+
+    fun cancelGitAuthRequest(requestId: Long) {
+        gitAuthManager.cancelRequest(requestId)
+    }
+
+    fun setGitCredentialAllowAi(id: String, allow: Boolean) {
+        runCatching { gitAuthManager.setAllowAiAutoUse(id, allow) }
+            .onFailure { toast("更新 Git 凭据权限失败：${it.message ?: "未知错误"}") }
+    }
+
+    fun updateGitCredential(
+        id: String,
+        username: String,
+        newSecret: String?,
+        allowAiAutoUse: Boolean? = null,
+    ): Boolean {
+        return runCatching {
+            gitAuthManager.updateCredential(id, username, newSecret, allowAiAutoUse)
+        }.onFailure {
+            toast("更新 Git 凭据失败：${it.message ?: "未知错误"}")
+        }.isSuccess
+    }
+
+    fun deleteGitCredential(id: String) {
+        runCatching { gitAuthManager.deleteCredential(id) }
+            .onSuccess { toast("已删除 Git 凭据") }
+            .onFailure { toast("删除 Git 凭据失败：${it.message ?: "未知错误"}") }
+    }
+
+    fun clearGitCredentials() {
+        runCatching { gitAuthManager.clearAllCredentials() }
+            .onSuccess { toast("已清空所有 Git 凭据") }
+            .onFailure { toast("清空 Git 凭据失败：${it.message ?: "未知错误"}") }
+    }
 
     suspend fun executeFileBrowserGit(
         args: List<String>,

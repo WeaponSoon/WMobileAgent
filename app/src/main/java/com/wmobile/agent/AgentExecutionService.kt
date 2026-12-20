@@ -25,11 +25,12 @@ class AgentExecutionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val taskCount = intent?.getIntExtra(EXTRA_TASK_COUNT, 0) ?: 0
+        val waitingAuthCount = intent?.getIntExtra(EXTRA_WAITING_AUTH_COUNT, 0) ?: 0
         if (taskCount <= 0) {
             stopExecution()
             return START_NOT_STICKY
         }
-        startForeground(NOTIFICATION_ID, buildNotification(taskCount))
+        startForeground(NOTIFICATION_ID, buildNotification(taskCount, waitingAuthCount))
         acquireWakeLock()
         acquireWifiLock()
         return START_NOT_STICKY
@@ -65,7 +66,7 @@ class AgentExecutionService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(taskCount: Int): Notification {
+    private fun buildNotification(taskCount: Int, waitingAuthCount: Int): Notification {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -75,10 +76,20 @@ class AgentExecutionService : Service() {
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val title = if (waitingAuthCount > 0) {
+            "WMobileAgent 等待 Git 鉴权"
+        } else {
+            "WMobileAgent 后台运行中"
+        }
+        val text = if (waitingAuthCount > 0) {
+            "有 $waitingAuthCount 个 Git 鉴权请求等待处理，点击返回应用"
+        } else {
+            "后台运行中：$taskCount 个任务"
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle("WMobileAgent 后台运行中")
-            .setContentText("后台运行中：$taskCount 个任务")
+            .setContentTitle(title)
+            .setContentText(text)
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -139,17 +150,19 @@ class AgentExecutionService : Service() {
         private const val CHANNEL_ID = "agent_execution"
         private const val NOTIFICATION_ID = 1001
         private const val EXTRA_TASK_COUNT = "task_count"
+        private const val EXTRA_WAITING_AUTH_COUNT = "waiting_auth_count"
         private const val WAKE_LOCK_TAG = "WMobileAgent:AgentExecution"
         private const val WIFI_LOCK_TAG = "WMobileAgent:AgentExecution:Wifi"
         private const val WAKE_LOCK_TIMEOUT_MS = 12L * 60L * 60L * 1000L
 
-        fun startOrUpdate(context: Context, taskCount: Int) {
+        fun startOrUpdate(context: Context, taskCount: Int, waitingAuthCount: Int = 0) {
             if (taskCount <= 0) {
                 stop(context)
                 return
             }
             val intent = Intent(context, AgentExecutionService::class.java)
                 .putExtra(EXTRA_TASK_COUNT, taskCount)
+                .putExtra(EXTRA_WAITING_AUTH_COUNT, waitingAuthCount)
             runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 

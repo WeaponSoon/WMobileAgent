@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
 import java.net.URI
+import java.net.URLDecoder
 import java.util.Locale
 
 /**
@@ -36,12 +37,88 @@ object GitRemotePolicy {
         return SCHEME_URL.matches(value) || SCP_LIKE.matches(value)
     }
 
+    /**
+     * 提取 HTTP(S) 远程地址的精确鉴权站点（协议 + 主机 + 端口）。
+     * 本地路径、file://、SSH 等无法通过应用凭据管理器鉴权的地址返回 null。
+     */
+    fun authTarget(raw: String): GitAuthTarget? {
+        val value = raw.trim()
+        if (value.isEmpty() || !SCHEME_URL.matches(value)) return null
+        val uri = runCatching { URI(value) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (scheme != "https" && scheme != "http") return null
+        val defaultPort = if (scheme == "https") 443 else 80
+        val authority = uri.rawAuthority ?: return null
+        val hostPort = authority.substringAfterLast('@', authority)
+        if (hostPort.isBlank()) return null
+        val parsed = parseHostPort(hostPort, scheme, defaultPort) ?: return null
+        return GitAuthTarget(scheme, parsed.first, parsed.second)
+    }
+
+    /**
+     * 是否在 HTTP(S) URL 中内嵌了用户名/密码/访问令牌。
+     * 这类 URL 会被拒绝，避免凭据写入 .git/config、命令行输出或日志。
+     */
+    fun hasEmbeddedCredentials(raw: String): Boolean {
+        val value = raw.trim()
+        if (!SCHEME_URL.matches(value)) return false
+        val uri = runCatching { URI(value) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        return uri.rawUserInfo != null
+    }
+
+    fun usernameFromUrl(raw: String): String? {
+        val value = raw.trim()
+        if (!SCHEME_URL.matches(value)) return null
+        val uri = runCatching { URI(value) }.getOrNull() ?: return null
+        val rawUser = uri.rawUserInfo?.substringBefore(':')?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching { URLDecoder.decode(rawUser, "UTF-8") }.getOrDefault(rawUser)
+    }
+
+    private fun parseHostPort(
+        hostPort: String,
+        scheme: String,
+        defaultPort: Int,
+    ): Pair<String, Int>? {
+        val host: String
+        val port: Int
+        if (hostPort.startsWith("[")) {
+            val close = hostPort.indexOf(']')
+            if (close <= 1) return null
+            host = hostPort.substring(1, close)
+            if (close + 1 < hostPort.length) {
+                if (hostPort[close + 1] != ':') return null
+                port = hostPort.substring(close + 2).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+            } else {
+                port = defaultPort
+            }
+        } else {
+            val colon = hostPort.lastIndexOf(':')
+            if (colon >= 0 && hostPort.indexOf(':') == colon) {
+                host = hostPort.substring(0, colon)
+                port = hostPort.substring(colon + 1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+            } else {
+                host = hostPort
+                port = defaultPort
+            }
+        }
+        val normalizedHost = host.trim().removeSuffix(".").lowercase(Locale.ROOT)
+        if (normalizedHost.isEmpty()) return null
+        // 简单的合法性检查，避免把空白/控制字符带入 askpass 宿主匹配。
+        if (normalizedHost.any { it.isWhitespace() || it == '/' || it == '\\' }) return null
+        return normalizedHost to port
+    }
+
     suspend fun validate(raw: String, allowCleartext: Boolean): String? {
         val value = raw.trim()
         if (value.isEmpty()) return "Git 远程地址不能为空"
         if (value.any { it.isWhitespace() }) return "Git 远程地址不能包含空白字符"
         if (value.startsWith("-")) return "Git 远程地址不能以 - 开头"
         if (value.contains('\u0000')) return "Git 远程地址包含非法字符"
+        if (hasEmbeddedCredentials(value)) {
+            return "Git 远程地址不能包含内嵌的用户名、密码或 Token，请移除后通过 Git 鉴权窗口输入"
+        }
 
         if (isLocalPath(value)) return null
         if (value.equals("file:", ignoreCase = true) || value.startsWith("file:", ignoreCase = true) && !value.startsWith("file://")) {
@@ -112,7 +189,12 @@ object GitRemotePolicy {
     }
 
     fun sanitizeForMessage(value: String): String {
-        // 避免在错误信息中暴露 URL 内嵌的用户名/密码
-        return value.replace(Regex("""://[^/@\s]+@"""), "://<credentials>@").take(300)
+        // 避免在错误信息中暴露 URL 内嵌的用户名/密码以及查询参数中的敏感信息
+        val withoutSensitiveTail = value.trim()
+            .substringBefore('#')
+            .substringBefore('?')
+            .take(400)
+        return withoutSensitiveTail.replace(Regex("""://[^/@\s]+@"""), "://<credentials>@")
     }
+
 }

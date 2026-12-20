@@ -83,6 +83,8 @@ data class CommandTaskSpec(
     val timeoutBehavior: TaskTimeoutBehavior = TaskTimeoutBehavior.TERMINATE,
     val outputLimitBytes: Int,
     val outputFormatter: (NativeProcessResult) -> String = ::formatCommandResultOutput,
+    /** 命令结束后调用（前台完成、启动失败、超时、取消及后台任务结束/终止时各调用一次）。 */
+    val onFinished: (() -> Unit)? = null,
 )
 
 sealed interface CommandTaskOutcome {
@@ -147,16 +149,21 @@ class CommandTaskManager(
             task = newTask
             val launchError = withContext(Dispatchers.IO) { newTask.start() }
             if (launchError != null) {
+                notifyFinished(spec)
                 return CommandTaskOutcome.Failed(launchError)
             }
 
             val completed = withTimeoutOrNull(timeoutMs) { newTask.result.await() }
             if (completed != null) {
+                notifyFinished(spec)
                 return CommandTaskOutcome.Completed(completed)
             }
             if (newTask.isCompleted) {
                 val raced = withTimeoutOrNull(100L) { newTask.result.await() }
-                if (raced != null) return CommandTaskOutcome.Completed(raced)
+                if (raced != null) {
+                    notifyFinished(spec)
+                    return CommandTaskOutcome.Completed(raced)
+                }
             }
 
             when (spec.timeoutBehavior) {
@@ -171,6 +178,7 @@ class CommandTaskManager(
                             outputLimitExceeded = newTask.outputLimitHit,
                             elapsedMs = newTask.elapsedMs,
                         )
+                    notifyFinished(spec)
                     return CommandTaskOutcome.Completed(killed.copy(timedOut = true))
                 }
                 TaskTimeoutBehavior.BACKGROUND -> {
@@ -186,6 +194,7 @@ class CommandTaskManager(
                 active.kill()
                 withTimeoutOrNull(KILL_WAIT_MS) { active.result.await() }
             }
+            notifyFinished(spec)
             throw e
         } catch (t: Throwable) {
             val active = task
@@ -193,6 +202,7 @@ class CommandTaskManager(
                 active.kill()
                 withTimeoutOrNull(KILL_WAIT_MS) { active.result.await() }
             }
+            notifyFinished(spec)
             return CommandTaskOutcome.Failed("执行命令任务失败：${t.message ?: t.javaClass.simpleName}")
         } finally {
             if (!permitTransferredToBackground) {
@@ -279,8 +289,13 @@ class CommandTaskManager(
             record.completion.complete(completion)
             runCatching { onBackgroundTaskFinished?.invoke(completion) }
         } finally {
+            notifyFinished(record.spec)
             semaphore.release()
         }
+    }
+
+    private fun notifyFinished(spec: CommandTaskSpec) {
+        runCatching { spec.onFinished?.invoke() }
     }
 
     fun getTaskInfo(taskId: String): BackgroundTaskInfo? = synchronized(lock) {
