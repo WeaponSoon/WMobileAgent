@@ -311,6 +311,109 @@ class FileBrowserRepository(
         destinationDir: FileItem,
     ): FileItem = copyWorkspaceFile(workspace, source, destinationDir.path)
 
+    suspend fun readPrivateText(
+        item: FileItem,
+        maxBytes: Long = MAX_TEXT_EDITOR_BYTES,
+    ): String = withContext(Dispatchers.IO) {
+        val file = validatePrivate(File(item.path))
+        readLocalText(file, maxBytes)
+    }
+
+    suspend fun writePrivateText(
+        item: FileItem,
+        content: String,
+        maxBytes: Long = MAX_TEXT_EDITOR_BYTES,
+    ): Unit = withContext(Dispatchers.IO) {
+        val file = validatePrivate(File(item.path))
+        writeLocalText(file, content, maxBytes)
+    }
+
+    suspend fun readWorkspaceText(
+        workspace: Workspace,
+        item: FileItem,
+        maxBytes: Long = MAX_TEXT_EDITOR_BYTES,
+    ): String = withContext(Dispatchers.IO) {
+        if (workspace.hasSafTree()) {
+            val parts = normalizeSafeRelative(item.path)
+            if (parts.isEmpty()) throw IllegalArgumentException("文件路径为空")
+            val doc = resolveSafDocument(workspace, parts)
+                ?: throw FileNotFoundException("工作区中不存在文件: ${item.path}")
+            if (doc.isDirectory) throw IllegalArgumentException("不是普通文件: ${item.name}")
+            val size = doc.length()
+            if (size > maxBytes) {
+                throw IllegalArgumentException(
+                    "文件大小超过编辑器限制 ${maxBytes / 1024 / 1024} MB: ${item.name}"
+                )
+            }
+            val input = appContext.contentResolver.openInputStream(doc.uri)
+                ?: throw IOException("无法读取文件: ${item.name}")
+            input.bufferedReader(Charsets.UTF_8).use { reader ->
+                val text = reader.readText()
+                if (text.toByteArray(Charsets.UTF_8).size > maxBytes) {
+                    throw IllegalArgumentException(
+                        "文件大小超过编辑器限制 ${maxBytes / 1024 / 1024} MB: ${item.name}"
+                    )
+                }
+                return@withContext text
+            }
+        }
+        val root = workspaceRootFile(workspace)
+        val file = resolveWorkspaceItemFile(root, item)
+        readLocalText(file, maxBytes)
+    }
+
+    suspend fun writeWorkspaceText(
+        workspace: Workspace,
+        item: FileItem,
+        content: String,
+        maxBytes: Long = MAX_TEXT_EDITOR_BYTES,
+    ): Unit = withContext(Dispatchers.IO) {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        if (bytes.size.toLong() > maxBytes) {
+            throw IllegalArgumentException(
+                "文件内容超过编辑器限制 ${maxBytes / 1024 / 1024} MB: ${item.name}"
+            )
+        }
+        if (workspace.hasSafTree()) {
+            val parts = normalizeSafeRelative(item.path)
+            if (parts.isEmpty()) throw IllegalArgumentException("文件路径为空")
+            val doc = resolveSafDocument(workspace, parts)
+                ?: throw FileNotFoundException("工作区中不存在文件: ${item.path}")
+            if (doc.isDirectory) throw IllegalArgumentException("不是普通文件: ${item.name}")
+            val output = appContext.contentResolver.openOutputStream(doc.uri, "wt")
+                ?: appContext.contentResolver.openOutputStream(doc.uri, "w")
+                ?: throw IOException("无法写入文件: ${item.name}")
+            output.use { it.write(bytes) }
+            return@withContext
+        }
+        val root = workspaceRootFile(workspace)
+        val file = resolveWorkspaceItemFile(root, item)
+        writeLocalText(file, content, maxBytes)
+    }
+
+    private fun readLocalText(file: File, maxBytes: Long): String {
+        if (!file.exists()) throw FileNotFoundException("文件不存在: ${file.absolutePath}")
+        if (!file.isFile) throw IllegalArgumentException("不是普通文件: ${file.name}")
+        if (file.length() > maxBytes) {
+            throw IllegalArgumentException(
+                "文件大小超过编辑器限制 ${maxBytes / 1024 / 1024} MB: ${file.name}"
+            )
+        }
+        return file.readText(Charsets.UTF_8)
+    }
+
+    private fun writeLocalText(file: File, content: String, maxBytes: Long) {
+        if (!file.exists()) throw FileNotFoundException("文件不存在: ${file.absolutePath}")
+        if (!file.isFile) throw IllegalArgumentException("不是普通文件: ${file.name}")
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        if (bytes.size.toLong() > maxBytes) {
+            throw IllegalArgumentException(
+                "文件内容超过编辑器限制 ${maxBytes / 1024 / 1024} MB: ${file.name}"
+            )
+        }
+        file.writeBytes(bytes)
+    }
+
     fun uriForFile(file: File): Uri {
         val canonical = file.canonicalFile
         if (isWithin(canonical, globalDir)) {
@@ -651,7 +754,8 @@ class FileBrowserRepository(
         )
     }
 
-    private companion object {
-        val fileItemComparator = compareBy<FileItem>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) })
+    companion object {
+        const val MAX_TEXT_EDITOR_BYTES = 5L * 1024 * 1024
+        private val fileItemComparator = compareBy<FileItem>({ !it.isDirectory }, { it.name.lowercase(Locale.ROOT) })
     }
 }

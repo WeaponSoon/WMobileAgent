@@ -57,7 +57,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.widget.Toast
 import com.wmobile.agent.data.FileItem
+import com.wmobile.agent.domain.Attachment
+import com.wmobile.agent.domain.AttachmentKind
 import java.io.File
 import java.util.Locale
 
@@ -72,6 +75,34 @@ fun FileBrowserScreen(
     var showNewDirDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
     var deleteTarget by remember { mutableStateOf<FileItem?>(null) }
+    var textEditorItem by remember { mutableStateOf<FileItem?>(null) }
+    var imagePreviewItem by remember { mutableStateOf<FileItem?>(null) }
+    var showGitScreen by rememberSaveable { mutableStateOf(false) }
+
+    val editorItem = textEditorItem
+    if (editorItem != null) {
+        FileTextEditorScreen(
+            viewModel = viewModel,
+            item = editorItem,
+            context = context,
+            onBack = { textEditorItem = null },
+            onOpenWithOtherApp = {
+                viewModel.openFileBrowserItem(context, editorItem, forceChooser = true)
+            },
+        )
+        return
+    }
+    if (showGitScreen) {
+        FileBrowserGitScreen(
+            viewModel = viewModel,
+            session = session,
+            onBack = {
+                showGitScreen = false
+                viewModel.refreshFileBrowser()
+            },
+        )
+        return
+    }
 
     val title = when {
         session.mode == FileBrowserMode.PRIVATE && session.selectingPrivateDirectory -> "选择私有目录"
@@ -175,6 +206,20 @@ fun FileBrowserScreen(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text("新建目录")
+            }
+            OutlinedButton(
+                onClick = {
+                    val reason = viewModel.fileBrowserGitUnavailableMessage(session)
+                    if (reason != null) {
+                        Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+                    } else {
+                        showGitScreen = true
+                    }
+                },
+                enabled = !session.loading && !session.busy,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text("Git")
             }
             if (session.copySource != null) {
                 OutlinedButton(
@@ -285,7 +330,11 @@ fun FileBrowserScreen(
                                     if (item.isDirectory) {
                                         viewModel.navigateFileBrowser(item.path)
                                     } else {
-                                        viewModel.openFileBrowserItem(context, item)
+                                        when {
+                                            viewModel.isFileBrowserTextItem(item) -> textEditorItem = item
+                                            viewModel.isFileBrowserImageItem(item) -> imagePreviewItem = item
+                                            else -> viewModel.openFileBrowserItem(context, item)
+                                        }
                                     }
                                 },
                                 onOpenWith = { viewModel.openFileBrowserItem(context, item, forceChooser = true) },
@@ -394,6 +443,29 @@ fun FileBrowserScreen(
                     Text("取消")
                 }
             },
+        )
+    }
+    val previewItem = imagePreviewItem
+    if (previewItem != null) {
+        val previewItems = remember(session.items, previewItem) {
+            session.items
+                .filter { !it.isDirectory && viewModel.isFileBrowserImageItem(it) }
+                .map { imageItem ->
+                    ImagePreviewItem(
+                        key = ImagePreviewKey("browser:${imageItem.path}", 0),
+                        attachment = Attachment(
+                            displayName = imageItem.name,
+                            path = imageItem.uri?.takeIf { it.isNotBlank() } ?: imageItem.path,
+                            mimeType = imageItem.mimeType?.takeIf { it.isNotBlank() } ?: "image/*",
+                            kind = AttachmentKind.IMAGE,
+                        ),
+                    )
+                }
+        }
+        ImagePreviewDialog(
+            items = previewItems,
+            initialKey = ImagePreviewKey("browser:${previewItem.path}", 0),
+            onDismiss = { imagePreviewItem = null },
         )
     }
 }

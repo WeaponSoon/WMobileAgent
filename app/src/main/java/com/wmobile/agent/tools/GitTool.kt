@@ -474,7 +474,7 @@ class GitTool(
                 toolName = "git",
                 description = description,
                 executable = rt.executable,
-                args = args,
+                args = listOf("-c", "safe.directory=*") + args,
                 environment = env,
                 workingDir = cwd,
                 timeoutMs = execution.timeoutMs,

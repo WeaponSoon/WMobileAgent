@@ -38,6 +38,7 @@ import com.wmobile.agent.command.BackgroundTaskInfo
 import com.wmobile.agent.command.BackgroundTaskOutput
 import com.wmobile.agent.command.BackgroundTaskStatus
 import com.wmobile.agent.command.CommandTaskManager
+import com.wmobile.agent.command.GitCommandService
 import com.wmobile.agent.network.ModelGateway
 import com.wmobile.agent.network.ProviderQuotaService
 import com.wmobile.agent.network.WebFetchCallResult
@@ -182,6 +183,11 @@ data class FileCopySource(
     val item: FileItem,
 )
 
+data class FileBrowserGitExecutionResult(
+    val isError: Boolean,
+    val output: String,
+)
+
 data class FileBrowserSession(
     val token: Long = 0L,
     val mode: FileBrowserMode,
@@ -201,6 +207,7 @@ class AgentViewModel(
     private val repository: AgentRepository,
     private val sessionManager: SessionManager,
     private val commandTaskManager: CommandTaskManager,
+    private val gitCommandService: GitCommandService,
     private val storageManager: StorageManager,
     private val gateway: ModelGateway,
     private val fileBrowser: FileBrowserRepository,
@@ -1264,12 +1271,19 @@ class AgentViewModel(
             "application/sql",
         )
         val textExtensions = setOf(
-            "txt", "md", "markdown", "json", "jsonl", "xml", "yaml", "yml", "csv", "tsv",
-            "log", "ini", "conf", "toml", "properties", "gradle", "kts", "kt", "java",
-            "py", "js", "jsx", "ts", "tsx", "html", "htm", "css", "scss", "sh", "bat",
-            "sql", "c", "h", "cpp", "hpp", "go", "rs", "rb", "php", "swift", "dart", "vue",
+            "txt", "md", "markdown", "json", "jsonc", "jsonl", "xml", "yaml", "yml", "csv", "tsv",
+            "log", "ini", "conf", "config", "toml", "properties", "gradle", "kts", "kt", "java",
+            "py", "js", "jsx", "ts", "tsx", "html", "htm", "css", "scss", "sh", "bat", "ps1",
+            "sql", "c", "h", "cpp", "hpp", "cc", "go", "rs", "rb", "php", "swift", "dart", "vue",
+            "rst", "tex", "lua", "pl", "r", "cs", "vb", "proto", "graphql", "dockerfile", "makefile",
+            "env", "gitignore", "gitattributes", "editorconfig",
         )
-        return if (mime.startsWith("text/") || mime in textMimes || extension in textExtensions) {
+        val lowerName = displayName.lowercase(Locale.ROOT)
+        val specialTextName = lowerName in setOf(
+            "dockerfile", "containerfile", "makefile", ".gitignore", ".gitattributes",
+            ".env", ".editorconfig",
+        ) || lowerName.startsWith("dockerfile.")
+        return if (mime.startsWith("text/") || mime in textMimes || extension in textExtensions || specialTextName) {
             FileCategory.TEXT
         } else {
             FileCategory.OTHER
@@ -1591,6 +1605,103 @@ class AgentViewModel(
                     _fileBrowserSession.value = now.copy(busy = false)
                 }
                 toast("创建工作区失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun isFileBrowserTextItem(item: FileItem): Boolean =
+        !item.isDirectory && classifyFile(item.name, item.mimeType.orEmpty()) == FileCategory.TEXT
+
+    fun isFileBrowserImageItem(item: FileItem): Boolean =
+        !item.isDirectory && classifyFile(item.name, item.mimeType.orEmpty()) == FileCategory.IMAGE
+
+    suspend fun readFileBrowserText(item: FileItem): String {
+        val session = _fileBrowserSession.value ?: throw IllegalStateException("文件浏览器未打开")
+        return withContext(Dispatchers.IO) {
+            when (session.mode) {
+                FileBrowserMode.PRIVATE -> fileBrowser.readPrivateText(item)
+                FileBrowserMode.WORKSPACE -> {
+                    val workspace = session.workspace ?: throw IllegalStateException("工作区不存在")
+                    fileBrowser.readWorkspaceText(workspace, item)
+                }
+            }
+        }
+    }
+
+    suspend fun saveFileBrowserText(item: FileItem, content: String) {
+        val session = _fileBrowserSession.value ?: throw IllegalStateException("文件浏览器未打开")
+        withContext(Dispatchers.IO) {
+            when (session.mode) {
+                FileBrowserMode.PRIVATE -> fileBrowser.writePrivateText(item, content)
+                FileBrowserMode.WORKSPACE -> {
+                    val workspace = session.workspace ?: throw IllegalStateException("工作区不存在")
+                    fileBrowser.writeWorkspaceText(workspace, item, content)
+                }
+            }
+        }
+        val items = withContext(Dispatchers.IO) { loadFileBrowserItems(session) }
+        val now = _fileBrowserSession.value
+        if (now != null && now.token == session.token && now.currentPath == session.currentPath) {
+            _fileBrowserSession.value = now.copy(items = items, error = null, busy = false)
+        }
+    }
+
+    fun fileBrowserGitUnavailableMessage(session: FileBrowserSession): String? =
+        resolveFileBrowserGitDirectory(session).exceptionOrNull()?.message
+
+    suspend fun executeFileBrowserGit(
+        args: List<String>,
+        timeoutMs: Long = GitCommandService.DEFAULT_TIMEOUT_MS,
+    ): FileBrowserGitExecutionResult {
+        val session = _fileBrowserSession.value
+            ?: return FileBrowserGitExecutionResult(true, "文件浏览器未打开")
+        val dir = resolveFileBrowserGitDirectory(session).getOrElse {
+            return FileBrowserGitExecutionResult(true, it.message ?: "当前目录无法运行 Git")
+        }
+        val result = gitCommandService.execute(args, dir, timeoutMs)
+        return FileBrowserGitExecutionResult(result.isError, result.output)
+    }
+
+    private fun resolveFileBrowserGitDirectory(session: FileBrowserSession): Result<File> {
+        return when (session.mode) {
+            FileBrowserMode.PRIVATE -> {
+                val root = canonicalOrSelf(session.privateRootPath)
+                val current = canonicalOrSelf(session.currentPath.ifBlank { session.privateRootPath })
+                when {
+                    current != root && !current.startsWith(root + File.separator) ->
+                        Result.failure(IllegalStateException("当前目录超出私有存储范围"))
+                    isGlobalPrivatePath(session.privateRootPath, current) ->
+                        Result.failure(IllegalStateException("禁止在 global 目录运行 Git"))
+                    !File(current).isDirectory ->
+                        Result.failure(IllegalStateException("当前目录不存在"))
+                    else -> Result.success(File(current))
+                }
+            }
+            FileBrowserMode.WORKSPACE -> {
+                val workspace = session.workspace
+                    ?: return Result.failure(IllegalStateException("工作区不存在"))
+                if (!workspace.treeUri.isNullOrBlank()) {
+                    return Result.failure(
+                        IllegalStateException("当前工作区通过 SAF 授权，无法直接运行 Git；请使用本地工作区目录")
+                    )
+                }
+                if (workspace.rootPath.isBlank()) {
+                    return Result.failure(IllegalStateException("工作区未配置本地路径"))
+                }
+                val root = canonicalOrSelf(workspace.rootPath)
+                val currentPath = session.currentPath
+                val current = when {
+                    currentPath.isBlank() -> root
+                    File(currentPath).isAbsolute -> canonicalOrSelf(currentPath)
+                    else -> canonicalOrSelf(File(root, currentPath).absolutePath)
+                }
+                when {
+                    current != root && !current.startsWith(root + File.separator) ->
+                        Result.failure(IllegalStateException("当前目录超出工作区范围"))
+                    !File(current).isDirectory ->
+                        Result.failure(IllegalStateException("当前目录不存在"))
+                    else -> Result.success(File(current))
+                }
             }
         }
     }

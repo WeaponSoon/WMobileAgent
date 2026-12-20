@@ -12,6 +12,7 @@ import com.wmobile.agent.network.DeepSeekWebSearchService
 import com.wmobile.agent.network.DefaultModelGateway
 import com.wmobile.agent.network.DefaultProviderQuotaService
 import com.wmobile.agent.command.CommandTaskManager
+import com.wmobile.agent.command.GitCommandService
 import com.wmobile.agent.network.HeadlessWebViewEngine
 import com.wmobile.agent.runtime.DefaultSessionManager
 import com.wmobile.agent.tools.DefaultToolExecutor
@@ -42,6 +43,7 @@ class AgentApplication : Application() {
         val providerQuotaService = DefaultProviderQuotaService()
         val webViewEngine = HeadlessWebViewEngine()
         val commandTaskManager = CommandTaskManager(this, applicationScope)
+        val gitCommandService = GitCommandService(this, commandTaskManager)
         val toolExecutor = DefaultToolExecutor(
             this,
             commandTaskManager,
@@ -70,6 +72,7 @@ class AgentApplication : Application() {
             gateway,
             sessionManager,
             commandTaskManager,
+            gitCommandService,
             searchConfigStore,
             webSearchService,
             fetchConfigStore,
