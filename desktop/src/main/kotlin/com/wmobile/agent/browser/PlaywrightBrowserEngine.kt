@@ -894,7 +894,8 @@ class PlaywrightBrowserEngine(
             newPlaywright().also { playwright = it }
         } catch (t: Throwable) {
             throw BrowserUnavailableException(
-                "无法启动 Playwright 驱动：${t.message?.lineSequence()?.firstOrNull() ?: t.javaClass.simpleName}",
+                "无法启动 Playwright 驱动：${t.message?.lineSequence()?.firstOrNull() ?: t.javaClass.simpleName}。" +
+                    "如果这是打包后的应用，请确认运行时包含 jdk.zipfs 模块，或运行 `WMobileAgent --browser-self-test` 查看诊断信息。",
                 t,
             )
         }

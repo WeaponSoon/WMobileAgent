@@ -1067,11 +1067,11 @@ class AppState(val container: AppContainer) {
         scope.launch {
             try {
                 val modelsForProvider = repository.observeModels().first().filter { it.providerId == providerId }
-                modelsForProvider.forEach { repository.deleteModel(it.id) }
-                repository.deleteProvider(providerId)
                 if (settingsStore.settings.value.defaultModelId in modelsForProvider.map { it.id }) {
                     settingsStore.setDefaultModelId(null)
                 }
+                modelsForProvider.forEach { repository.deleteModel(it.id) }
+                repository.deleteProvider(providerId)
                 toast("已删除供应商及其模型配置")
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
@@ -1106,8 +1106,8 @@ class AppState(val container: AppContainer) {
     fun deleteModel(modelId: String) {
         scope.launch {
             try {
-                repository.deleteModel(modelId)
                 if (settingsStore.settings.value.defaultModelId == modelId) settingsStore.setDefaultModelId(null)
+                repository.deleteModel(modelId)
                 toast("已删除模型")
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t

@@ -24,11 +24,18 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
+import com.wmobile.agent.browser.PlaywrightBrowserEngine
+import com.wmobile.agent.browser.WebRenderMode
+import com.wmobile.agent.browser.WebRenderRequest
+import com.wmobile.agent.browser.WebRenderResult
 import com.wmobile.agent.ui.AgentDesktopApp
 import com.wmobile.agent.ui.AppState
 import com.wmobile.agent.ui.FileDialogs
 import com.wmobile.agent.ui.MainScreen
+import kotlinx.coroutines.runBlocking
 import java.awt.Dimension
+import java.nio.file.Files
+import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
     System.setProperty("apple.awt.application.name", "WMobileAgent")
@@ -40,6 +47,11 @@ fun main(args: Array<String>) {
         args.firstOrNull { it.startsWith("--data-dir=") }?.substringAfter("=")?.takeIf { it.isNotBlank() }?.let {
             System.setProperty("wmobile.data.dir", it)
         }
+    }
+
+    if (args.contains("--browser-self-test")) {
+        runBrowserSelfTest()
+        return
     }
 
     application {
@@ -184,4 +196,51 @@ fun main(args: Array<String>) {
             }
         }
     }
+}
+
+/**
+ * 无界面自检：用于打包后排查无头浏览器/Playwright 驱动是否正常。
+ * 用法：WMobileAgent --browser-self-test
+ */
+private fun runBrowserSelfTest() {
+    val code = runBlocking {
+        val engine = PlaywrightBrowserEngine()
+        try {
+            val status = engine.status()
+            println("browser.status available=${status.available} version=${status.version} path=${status.executablePath} message=${status.message}")
+            val dir = Files.createTempDirectory("wmobile-selftest")
+            val file = dir.resolve("index.html")
+            Files.writeString(file, "<!doctype html><html><body><h1 id=\"ok\">selftest</h1><script>document.getElementById('ok').textContent='selftest-ok-'+ (6*7)</script></body></html>")
+            val result = engine.render(
+                WebRenderRequest(
+                    url = file.toUri().toString(),
+                    mode = WebRenderMode.TEXT,
+                    waitMillis = 50,
+                    allowedFileRoot = dir.toString(),
+                    timeoutMillis = 20_000,
+                ),
+            )
+            when (result) {
+                is WebRenderResult.Content -> {
+                    println("browser.render ok: ${result.text.trim()}")
+                    runCatching { Files.deleteIfExists(file); Files.deleteIfExists(dir) }
+                    if (result.text.contains("selftest-ok-42")) 0 else 2
+                }
+                is WebRenderResult.Screenshot -> {
+                    println("browser.render unexpected screenshot")
+                    2
+                }
+                is WebRenderResult.Failure -> {
+                    println("browser.render failed: ${result.message}")
+                    1
+                }
+            }
+        } catch (t: Throwable) {
+            println("browser.selftest error: ${t.javaClass.name}: ${t.message}")
+            1
+        } finally {
+            runCatching { engine.shutdown() }
+        }
+    }
+    exitProcess(code)
 }

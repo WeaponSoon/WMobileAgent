@@ -51,6 +51,8 @@ compose.desktop {
         mainClass = "com.wmobile.agent.MainKt"
         nativeDistributions {
             targetFormats(TargetFormat.Dmg)
+            // Playwright Java 通过 zipfs 从 jar 中解压 driver/package；裁剪运行时必须显式包含
+            modules("jdk.zipfs")
             packageName = "WMobileAgent"
             packageVersion = "1.0.0"
             description = "WMobileAgent for macOS"

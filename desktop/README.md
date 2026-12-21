@@ -48,6 +48,22 @@ export JAVA_HOME=/path/to/jdk-25
 WMOBILE_AGENT_DATA_DIR=/path/to/data ./WMobileAgent.app/Contents/MacOS/WMobileAgent
 ```
 
+### 无头浏览器自检与故障排查
+
+```bash
+# 不打开界面，直接输出版本状态并执行一次无头渲染自检
+/Applications/WMobileAgent.app/Contents/MacOS/WMobileAgent --browser-self-test
+```
+
+正常输出示例：
+
+```text
+browser.status available=true version=Chromium（Playwright 已安装） path=.../chromium-1260/chrome-mac-arm64/... message=null
+browser.render ok: selftest-ok-42
+```
+
+如果提示“无法启动 Playwright 驱动”，请确认使用的是包含 `jdk.zipfs` 模块的打包版本（Playwright Java 需要 zipfs 从 jar 解压 driver/package），并确认已安装 Chromium（`./gradlew -p desktop installChromium` 或应用内“安装 Chromium”）。
+
 数据目录结构：
 
 ```text
