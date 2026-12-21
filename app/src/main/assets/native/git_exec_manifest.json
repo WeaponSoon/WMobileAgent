@@ -160,6 +160,5 @@
   "git-web--browse": "libnative_git_script_git_web_browse.so",
   "git-whatchanged": "libnative_git.so",
   "git-worktree": "libnative_git.so",
-  "git-write-tree": "libnative_git.so",
-  "git-remote-http": "libnative_git_remote_http.so"
+  "git-write-tree": "libnative_git.so"
 }

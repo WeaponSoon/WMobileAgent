@@ -35,7 +35,13 @@ class PythonExecTool(
             "内置文档库：Word 可用 python-docx（import docx）、docxtpl、docxcompose、mammoth；" +
             "Excel 可用 openpyxl、xlsxwriter、xlrd、xlwt（xlrd/xlwt 用于旧版 XLS）；" +
             "PowerPoint 可用 python-pptx（import pptx）；OpenDocument 可用 odfpy；" +
-            "PDF 可用 pypdf（读取、合并、拆分）和 reportlab（生成）；Markdown 可用 markdown。",
+            "PDF 可用 pypdf（读取、合并、拆分）和 reportlab（生成）；Markdown 可用 markdown；" +
+            "视频/图像可用 FFmpeg 9.1（ffmpeg、ffprobe 可在 PATH 中通过 subprocess 调用，支持常见格式解码、转码、裁剪、拼接、抽帧）、" +
+            "numpy、imageio（imageio.v3）与 Pillow；" +
+            "另有内置 video_tools 模块（import video_tools）：probe() 读取元数据，extract_frames() 抽帧，grid_images() 拼图，" +
+            "contact_sheet() 生成带时间戳的网格拼图，images_to_video()/compose_frames_to_video() 将图片序列合成视频，trim() 裁剪，concat() 拼接。" +
+            "要让 AI 理解视频，推荐先用 video_tools.contact_sheet(video, 'sheet.jpg', count=12, cols=4) 生成拼图，" +
+            "再用 read_image 查看；需要单帧细节时用 extract_frames() 抽帧后 read_image 查看。",
         parameters = objectSchema(
             properties = mapOf(
                 "script" to stringSchema("要执行的 Python 3 脚本源码"),

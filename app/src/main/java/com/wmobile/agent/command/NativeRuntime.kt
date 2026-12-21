@@ -48,6 +48,7 @@ class NativeRuntime private constructor(context: Context) {
     private val gitTemplatesDir = File(rootDir, "git-templates")
     private val gitExecDir = File(rootDir, "git-exec")
     private val gitBinDir = File(rootDir, "bin")
+    private val pythonBinDir = File(rootDir, "python-bin")
 
     private val pythonMutex = Mutex()
     private val gitMutex = Mutex()
@@ -123,6 +124,9 @@ class NativeRuntime private constructor(context: Context) {
         if (!launcher.isFile) {
             throw IllegalStateException("原生进程启动器缺失：${launcher.absolutePath}")
         }
+        if (!File(nativeDir, "libnative_ffmpeg.so").isFile || !File(nativeDir, "libnative_ffprobe.so").isFile) {
+            throw IllegalStateException("Python 视频处理运行时缺失（ffmpeg / ffprobe）")
+        }
     }
 
     private fun installPython() {
@@ -134,6 +138,7 @@ class NativeRuntime private constructor(context: Context) {
         extractAssetZip("$ASSET_DIR/python_runtime.zip", pythonRootDir)
         copyAsset("$ASSET_DIR/python/agent_bridge.py", File(pythonAppDir, "agent_bridge.py"))
         copyAsset("$ASSET_DIR/python/python_runner.py", File(pythonAppDir, "python_runner.py"))
+        copyAsset("$ASSET_DIR/python/video_tools.py", File(pythonAppDir, "video_tools.py"))
 
         val pyextManifest = readJsonAsset("$ASSET_DIR/pyext_manifest.json")
         val keys = pyextManifest.keys()
@@ -153,6 +158,10 @@ class NativeRuntime private constructor(context: Context) {
         val libPythonName = depsManifest.optString("libpython3.14.so", "")
             .ifBlank { throw IllegalStateException("缺少 libpython3.14.so 映射") }
         createSymlink(File(pythonLibDir, "libpython3.14.so"), File(nativeDir, libPythonName))
+
+        pythonBinDir.mkdirs()
+        createSymlink(File(pythonBinDir, "ffmpeg"), File(nativeDir, "libnative_ffmpeg.so"))
+        createSymlink(File(pythonBinDir, "ffprobe"), File(nativeDir, "libnative_ffprobe.so"))
 
         Log.i(TAG, "Python runtime installed: $symlinkCount extension links")
     }
@@ -190,7 +199,7 @@ class NativeRuntime private constructor(context: Context) {
     private fun buildPythonEnvironment(): Map<String, String> {
         val sitePackages = File(pythonRootDir, "lib/python3.14/site-packages")
         return linkedMapOf(
-            "PATH" to "/system/bin:/system/xbin",
+            "PATH" to "${pythonBinDir.absolutePath}:/system/bin:/system/xbin",
             "LANG" to "C.UTF-8",
             "LC_ALL" to "C.UTF-8",
             "HOME" to homeDir.absolutePath,
@@ -202,6 +211,9 @@ class NativeRuntime private constructor(context: Context) {
             "PYTHONDONTWRITEBYTECODE" to "1",
             "PYTHONUTF8" to "1",
             "PYTHONIOENCODING" to "utf-8",
+            "IMAGEIO_FFMPEG_EXE" to File(nativeDir, "libnative_ffmpeg.so").absolutePath,
+            "WMOBILE_FFMPEG_EXE" to File(nativeDir, "libnative_ffmpeg.so").absolutePath,
+            "WMOBILE_FFPROBE_EXE" to File(nativeDir, "libnative_ffprobe.so").absolutePath,
             "LD_LIBRARY_PATH" to pythonLibDir.absolutePath,
             "SSL_CERT_FILE" to cacertFile.absolutePath,
             "REQUESTS_CA_BUNDLE" to cacertFile.absolutePath,
@@ -300,7 +312,7 @@ class NativeRuntime private constructor(context: Context) {
         private const val ROOT_DIR_NAME = "native-runtime"
         private const val ASSET_DIR = "native"
         const val GIT_ASKPASS_PREFIX = "git-askpass-"
-        private const val RUNTIME_VERSION = "native-runtime-2026-12-21.3"
+        private const val RUNTIME_VERSION = "native-runtime-2026-12-21.5"
 
         @Volatile
         private var instance: NativeRuntime? = null

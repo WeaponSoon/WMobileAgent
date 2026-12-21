@@ -32,6 +32,34 @@ Upstream project / corresponding source:
   their respective licenses; see the Cefrium upstream distribution for the
   complete notices and source references.
 
+Bundled native Python / Git runtime (Termux aarch64 packages)
+-------------------------------------------------------------
+The app bundles an arm64-v8a Python 3.14.11 runtime, Git 2.56.1 and FFmpeg /
+FFprobe 9.1 built from Termux packages (https://packages.termux.dev and
+https://github.com/termux/termux-packages). Their corresponding sources are
+available from those upstream projects. Notable licenses/components:
+
+  - Python 3.14.11: Python Software Foundation License 2.0
+  - FFmpeg / FFprobe 9.1: built with GPL and LGPL codec libraries
+    (including libx264, libx265, libx264/x265 and others); the bundled
+    executable is distributed under GNU GPL v3 or later. License text:
+      assets/licenses/GPL-3.0-or-later.txt
+    Source: https://ffmpeg.org / https://github.com/termux/termux-packages
+  - NumPy 2.5.5: BSD-3-Clause
+  - ImageIO 2.39.0: BSD-2-Clause
+  - imageio-ffmpeg 0.8.2: BSD-2-Clause (uses the bundled FFmpeg executable)
+  - Pillow 13.0.0: HPND / PIL Software License
+  - lxml 6.2.1: BSD-3-Clause
+  - python-docx, docxtpl, docxcompose, mammoth, openpyxl, xlsxwriter, xlrd,
+    xlwt, python-pptx, odfpy, pypdf, reportlab, markdown and their
+    dependencies: licenses are included in each package's dist-info directory
+    inside assets/native/python_runtime.zip.
+  - Git 2.56.1 and its bundled libraries (libcurl, OpenSSL, zlib, libexpat,
+    libpcre2, etc.): GPL-2.0 / LGPL / MIT / BSD / OpenSSL licenses as declared
+    by the upstream Termux packages.
+  - Android MediaCodec / system libraries are used through standard Android
+    interfaces.
+
 Other third-party libraries
 ---------------------------
 WMobileAgent also uses AndroidX, Kotlin, Kotlin Coroutines, kotlinx.serialization,
