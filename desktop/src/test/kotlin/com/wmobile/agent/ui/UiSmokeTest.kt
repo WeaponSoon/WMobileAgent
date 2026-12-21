@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
@@ -20,6 +21,9 @@ import com.wmobile.agent.domain.Session
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.domain.Workspace
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.Timeout
@@ -150,7 +154,7 @@ class UiSmokeTest {
                 Message(
                     sessionId = "ui-session",
                     role = MessageRole.ASSISTANT,
-                    content = "### 标题\n\n- 列表一\n- 列表二\n\n| 列A | 列B |\n|---|---|\n| 1 | 2 |\n\n```kotlin\nval x = 42\n```\n\n[链接](https://example.com)",
+                    content = "### 标题\n\n- 列表一\n- 列表二\n\n| 列A | 列B |\n|---|---|\n| 1 | 这是一段比较长的说明文字，用于验证同一行单元格高度一致并且边框不会错位，同时检查表格列宽自动分配是否合理。这是一段比较长的说明文字，用于验证同一行单元格高度一致并且边框不会错位，同时检查表格列宽自动分配是否合理。这是一段比较长的说明文字，用于验证同一行单元格高度一致并且边框不会错位，同时检查表格列宽自动分配是否合理。 |\n\n```kotlin\nval x = 42\n```\n\n[链接](https://example.com)",
                     reasoning = "这是思考过程内容",
                     toolCalls = listOf(ToolCall("call_ui_1", "execute_command", "{\"command\":\"pwd\"}")),
                     status = com.wmobile.agent.domain.MessageStatus.COMPLETE,
@@ -209,6 +213,14 @@ class UiSmokeTest {
             onAllNodesWithText("思考过程", substring = true).onFirst().assertIsDisplayed()
             onAllNodesWithText("工具调用").onFirst().assertIsDisplayed()
             onNodeWithText("列A").assertIsDisplayed()
+            val cell00 = onNodeWithTag("md-table-cell-0-0").fetchSemanticsNode()
+            val cell01 = onNodeWithTag("md-table-cell-0-1").fetchSemanticsNode()
+            val cell10 = onNodeWithTag("md-table-cell-1-0").fetchSemanticsNode()
+            val cell11 = onNodeWithTag("md-table-cell-1-1").fetchSemanticsNode()
+            assertEquals("同一行单元格高度应一致", cell00.size.height, cell01.size.height)
+            assertEquals("同一行单元格高度应一致", cell10.size.height, cell11.size.height)
+            assertTrue("长文本行应比单行行更高", cell10.size.height > cell00.size.height)
+            assertTrue("列宽应按内容权重分配", cell01.size.width > cell00.size.width)
             onNodeWithText("请求模型失败：示例错误").assertIsDisplayed()
 
             // 工作区文件浏览

@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -285,40 +286,62 @@ private fun RenderTable(
         collect(table)
         list
     }
-    val columnCount = remember(rows) {
-        rows.maxOfOrNull { row ->
-            var count = 0
-            var cell = row.firstChild
-            while (cell != null) {
-                if (cell is TableCell) count++
-                cell = cell.next
-            }
-            count
-        } ?: 0
-    }
-    if (columnCount <= 0) return
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-    ) {
-        rows.forEach { row ->
+    val rowCells = remember(rows) {
+        rows.map { row ->
             val cells = ArrayList<TableCell>()
             var cellNode = row.firstChild
             while (cellNode != null) {
                 if (cellNode is TableCell) cells.add(cellNode)
                 cellNode = cellNode.next
             }
-            Row(modifier = Modifier.fillMaxWidth()) {
+            cells
+        }
+    }
+    val columnCount = remember(rowCells) { rowCells.maxOfOrNull { it.size } ?: 0 }
+    if (columnCount <= 0) return
+    // 依据各列最长文本估算列宽权重，避免 "#" 等短列占据与长文本列相同的宽度
+    val columnWeights = remember(rowCells, columnCount) {
+        val maxLens = IntArray(columnCount)
+        rowCells.forEach { cells ->
+            cells.forEachIndexed { index, cell ->
+                if (index < columnCount) {
+                    val len = plainTextLength(cell)
+                    if (len > maxLens[index]) maxLens[index] = len
+                }
+            }
+        }
+        maxLens.map { len -> len.coerceIn(4, 32).toFloat() }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+    ) {
+        rowCells.forEachIndexed { rowIndex, cells ->
+            // 使用 IntrinsicSize.Min + fillMaxHeight 让同一行所有单元格保持相同高度，避免边框错位
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+            ) {
                 for (column in 0 until columnCount) {
                     val cell = cells.getOrNull(column)
-                    val isHeader = cell?.isHeader == true || row === rows.firstOrNull()
+                    val isHeader = rowIndex == 0 || cell?.isHeader == true
+                    val weight = columnWeights.getOrElse(column) { 1f }
                     Surface(
                         color = if (isHeader) colors.tableHeader else Color.Transparent,
                         border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.tableBorder),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(weight)
+                            .fillMaxHeight()
+                            .testTag("md-table-cell-$rowIndex-$column"),
                     ) {
-                        Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.TopStart,
+                        ) {
                             if (cell != null) {
                                 InlineText(
                                     parent = cell,
@@ -340,6 +363,21 @@ private fun RenderTable(
             }
         }
     }
+}
+
+private fun plainTextLength(node: Node): Int {
+    var length = when (node) {
+        is CommonText -> node.literal.length
+        is Code -> node.literal.length
+        is SoftLineBreak, is HardLineBreak -> 1
+        else -> 0
+    }
+    var child = node.firstChild
+    while (child != null) {
+        length += plainTextLength(child)
+        child = child.next
+    }
+    return length
 }
 
 @Composable
