@@ -2,8 +2,10 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="git_credentials.xml" />
+        <exclude domain="root" path="app_cefrium" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="git_credentials.xml" />
+        <exclude domain="root" path="app_cefrium" />
     </device-transfer>
 </data-extraction-rules>

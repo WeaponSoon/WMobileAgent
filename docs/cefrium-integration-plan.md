@@ -1,6 +1,6 @@
 # Cefrium 集成与 H5 游戏调试方案
 
-> 状态：已确认，待实施  
+> 状态：阶段 2（Cefrium OSR 接入）与阶段 3（Surface H5 调试浏览器）已实施；待真机 3D 性能、WebGPU 与锁屏/Doze 长时稳定性验收
 > 日期：2026-12-21  
 > 约束：仅 arm64-v8a、个人使用、体积不敏感、允许升级构建链、不加额外安全沙盒...
 
@@ -374,3 +374,80 @@ class CefriumWebRenderEngine(
 - OSR 支持后台运行（依赖现有前台服务）
 - 支持 WebGL/WebGPU、`file://`、本地静态 HTTP 服务、远程 DevTools
 - 接受 APK 体积与首次使用后引擎常驻内存
+
+---
+
+## 10. 实施记录（2026-12-21）
+
+### 已完成代码
+
+- 构建与依赖：
+  - 接入 `com.cefrium` Gradle 插件与 `https://maven.cefrium.com` 仓库
+  - 引入 `com.cefrium:cefrium-sdk-core:0.23.0` + `com.cefrium:cefrium-native-libre-arm64-v8a:0.23.0`
+  - 仅保留 `arm64-v8a`
+- OSR 接入：
+  - 新增 `WebRenderEngine` / `CefriumWebRenderEngine`
+  - 移除 `HeadlessWebViewEngine` 以及 `MainActivity` 中的 WebView attach/detach/前台钩子
+  - 每次渲染使用临时 Profile，完成/超时/取消后关闭 Browser、清理 Profile 并 `reapUnusedRenderers()`
+  - 支持 `render`（text/html）、`screenshot`（视口 / fullPage）、内容 5 MB 限制、fullPage 16384 高度与 3200 万像素限制
+  - 保持懒加载：启动时不初始化引擎，首次 `web_fetch render/screenshot` 或打开调试浏览器时才启动
+  - 安全：仅允许 http/https 主文档与本机 HTTP；拦截非本机 HTTP 子资源、file/content/javascript 等；SSL 错误取消、重定向不绕过策略、弹窗/下载/权限/文件选择拒绝
+  - 新增 `WebFetchRenderPolicy` 与本地服务解析单元测试
+- H5 调试浏览器：
+  - 新增 `H5BrowserActivity` + Compose 工具栏 + `CefriumBrowser.createWithSurface(...)`
+  - 工具栏：后退/前进/刷新/地址栏/转到/本地 HTML 或目录选择/更多菜单/远程调试开关（仅 Debug 可见）
+  - 从文件管理点击 HTML 文件直接打开调试浏览器；文件菜单保留“文本编辑”和“用调试浏览器打开”
+  - 支持工作区卡片“作为 Web 根目录调试”、文件浏览器“在调试浏览器打开当前目录”
+  - 新增 `LocalWebServer`：仅监听 `127.0.0.1` 随机端口，兼容私有目录、普通工作区、SAF 工作区与单选文件；支持目录 `index.html`/目录列表、MIME、Range、HEAD、路径穿越防护；私有根目录隐藏 `global`
+  - 支持 ES Module、纹理、模型、音频、WebGL2、触摸、音频播放、HTML5 全屏
+  - Debug 构建开启 `Cefrium.setRemoteDebuggingEnabled(true)`，Release 不开启；可在调试浏览器菜单中切换 Debug 远程调试
+  - 远程调试 socket：`<package>_devtools_remote`（示例：`adb forward tcp:9222 localabstract:com.wmobile.agent_devtools_remote`）
+  - Manifest 配置 `H5BrowserActivity` 的 `configChanges`，旋转不重建页面；退出页面清理 Browser、renderer 与本地服务
+- 合规与备份：
+  - `THIRD_PARTY_NOTICES.txt`、`docs/LGPL-3.0-or-later.txt`、`app/src/main/assets/licenses/`
+  - 备份规则排除 `app_cefrium`
+
+### 模拟器验证结果（Android 15 / arm64-v8a / Debug 为主，Release 已单独验证关键项）
+
+- 启动懒加载：使用前主进程未加载 `libcef.so`，无 renderer 进程
+- `web_fetch local render`：
+  - JavaScript 更新后的正文、渲染后 DOM 均正确（`JS_RENDERED_OK_CEFRIUM_158`、`data-img="BLOCKED"`）
+  - 非本机 HTTP 子资源被拦截，测试服务器未收到 `/blocked.png` 请求
+- `web_fetch local screenshot`：
+  - 视口截图 `1079x2400`，颜色正确（PNG 像素校验）
+  - fullPage `1079x8138`，顶部/中部/底部红/绿/蓝区块均完整截取
+- OSR WebGL：`WEBGL_OK|WebGL 2.0 (OpenGL ES 3.0 Chromium)`，截图包含红色三角形与蓝色背景
+- OSR WebGPU：`navigator.gpu` 存在，但当前模拟器 in-process GPU（SwiftShader）无 adapter；需真机验证 WebGPU 适配器/渲染
+- 后台 OSR：发送任务后按 HOME，Activity 停止，前台服务存活期间成功渲染并返回结果
+- 超时与取消：`waitMillis` 超过 `timeoutSeconds` 时返回超时，临时 Profile/renderer 正常清理，后续渲染正常
+- renderer 被 `kill -9`：返回明确错误“网页渲染进程已终止（OOM，错误码 0）”，进程不崩溃，后续新 renderer 渲染成功
+- SSL：自签名 HTTPS 被拒绝并返回“网页 SSL 证书错误（错误码 -202…）”，HTTPS 服务器未收到设备请求
+- 重定向：本机页面 302 跳转到非本机 HTTP 时被拦截并返回错误，未加载目标页面；应用不崩溃
+- H5 调试浏览器（Surface）：
+  - 从文件管理 / 工作区根目录 / 本地目录选择器 / 单文件选择器打开本地内容均成功
+  - 本地 HTTP 服务加载 ES Module、纹理 PNG、WAV 音频、WebGL2 成功；Surface 截图显示真实渲染像素（非黑屏）
+  - 真实触摸事件触发 `touchstart`/`click`；音频 `play()` 进入 `AUDIO_PLAYING`
+  - HTML5 全屏进入/退出正常，系统栏与工具栏正确隐藏/恢复；返回键先退全屏再后退/关闭
+  - `file://` 地址可直接打开
+  - 远程 DevTools：`/json/version`、`/json/list` 与 WebSocket `Runtime.evaluate` 均可用；菜单可切换开启/关闭
+  - 本地服务仅绑定 `127.0.0.1`：隐藏的 `global` 返回 404、原始与编码 `../` 返回 403、Range 返回 206、POST 返回 405
+  - 屏幕旋转不重建 Activity（configChanges 生效）
+  - Release 包：启动与 Surface 调试浏览器正常；远程调试 socket 不监听
+- 现有工具回归冒烟：AI `python_exec`（Python 3.14.11）与 `git init/add/commit/log` 通过
+- 单元测试：43 个全部通过（新增 `WebFetchRenderPolicyTest`、`LocalWebServerParsingTest`）
+- 构建：Debug / Release 构建成功
+
+### 实施中发现的 Cefrium 0.23.0 行为与规避
+
+1. `ResourceRequest.isMainFrame` 对图片/favicon 等子资源也会返回 `true`，不能用于判断主文档；必须以 `resourceType == TYPE_MAIN_FRAME / TYPE_NAVIGATION_PRELOAD_MAIN_FRAME`（或 `type == MAIN_FRAME`）为准。
+2. `CefriumBrowser.goBack()` 在 Surface 页面中实测无效果（`canGoBack()` 为 true 时 URL 不变）；改用 `goBackOrForward(-1)` / `goBackOrForward(1)` 后前进/后退正常。
+3. 在 Cefrium 原生回调栈内直接恢复协程并执行 `browser.close()` 会重入 CEF 导致 `SIGTRAP` 原生崩溃（实测于 `onBeforeNavigate` 拦截重定向）；`CefriumWebRenderEngine.complete()` 改为 `Handler.post` 延后交付结果，保证 cleanup/close 在回调返回后执行。
+4. `Cefrium.setRemoteDebuggingEnabled()` 内部会触发引擎初始化；为保持懒加载，不在 `Application.onCreate` 调用，只在打开 H5 调试浏览器且为 Debug 构建时调用。实测在引擎已初始化后再次开启/关闭远程调试仍生效。
+5. 临时 Profile 名称必须为 1–64 位字母/数字/`-`/`_`，使用 `wmrend-<timestamp>-<8位UUID>`。
+
+### 待真机验证与后续
+
+- 真机 GPU（非 SwiftShader）WebGL/WebGPU 帧率、兼容性与 WebGPU adapter
+- 锁屏 / Doze / 长时间后台 OSR 渲染稳定性（前台服务 + WakeLock/WifiLock 已接入）
+- 真机 chrome://inspect 完整人工调试体验、双指缩放手势与扬声器实际音频输出
+- 与现有 Python/Git/Git 鉴权/文件管理/会话/设置完整回归（本轮已覆盖启动、会话、web_fetch 与调试浏览器，未重新跑全部历史回归脚本）

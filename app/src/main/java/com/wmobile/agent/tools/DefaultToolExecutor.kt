@@ -6,7 +6,7 @@ import com.wmobile.agent.domain.WebFetchConfigStore
 import com.wmobile.agent.domain.WebSearchConfigStore
 import com.wmobile.agent.command.CommandTaskManager
 import com.wmobile.agent.command.GitAuthManager
-import com.wmobile.agent.network.HeadlessWebViewEngine
+import com.wmobile.agent.network.WebRenderEngine
 import com.wmobile.agent.network.WebFetchService
 import com.wmobile.agent.network.WebSearchService
 import kotlinx.coroutines.CancellationException
@@ -19,7 +19,7 @@ internal fun defaultAgentTools(
     gitAuthManager: GitAuthManager,
     searchConfigStore: WebSearchConfigStore,
     webSearchService: WebSearchService,
-    webViewEngine: HeadlessWebViewEngine,
+    renderEngine: WebRenderEngine,
     fetchConfigStore: WebFetchConfigStore,
     webFetchService: WebFetchService,
 ): List<AgentTool> = listOf(
@@ -37,7 +37,7 @@ internal fun defaultAgentTools(
     BackgroundTaskKillTool(commandTaskManager),
     WebProviderStatusTool(fetchConfigStore, searchConfigStore),
     WebSearchTool(searchConfigStore, webSearchService),
-    WebFetchTool(webViewEngine, fetchConfigStore, webFetchService),
+    WebFetchTool(renderEngine, fetchConfigStore, webFetchService),
 )
 
 class DefaultToolExecutor(
@@ -46,7 +46,7 @@ class DefaultToolExecutor(
     gitAuthManager: GitAuthManager,
     searchConfigStore: WebSearchConfigStore,
     webSearchService: WebSearchService,
-    webViewEngine: HeadlessWebViewEngine,
+    renderEngine: WebRenderEngine,
     fetchConfigStore: WebFetchConfigStore,
     webFetchService: WebFetchService,
     private val tools: List<AgentTool> = defaultAgentTools(
@@ -55,7 +55,7 @@ class DefaultToolExecutor(
         gitAuthManager,
         searchConfigStore,
         webSearchService,
-        webViewEngine,
+        renderEngine,
         fetchConfigStore,
         webFetchService,
     ),
@@ -103,7 +103,7 @@ class DefaultToolExecutor(
             gitAuthManager: GitAuthManager,
             searchConfigStore: WebSearchConfigStore,
             webSearchService: WebSearchService,
-            webViewEngine: HeadlessWebViewEngine,
+            renderEngine: WebRenderEngine,
             fetchConfigStore: WebFetchConfigStore,
             webFetchService: WebFetchService,
         ): List<AgentTool> = defaultAgentTools(
@@ -112,7 +112,7 @@ class DefaultToolExecutor(
             gitAuthManager,
             searchConfigStore,
             webSearchService,
-            webViewEngine,
+            renderEngine,
             fetchConfigStore,
             webFetchService,
         )

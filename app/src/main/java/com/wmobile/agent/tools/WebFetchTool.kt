@@ -7,7 +7,7 @@ import com.wmobile.agent.domain.WebFetchConfigStore
 import com.wmobile.agent.domain.EndpointSecurityPolicy
 import com.wmobile.agent.domain.isValidHttpUrl
 import com.wmobile.agent.network.enforceLocalhostOnlyCleartext
-import com.wmobile.agent.network.HeadlessWebViewEngine
+import com.wmobile.agent.network.WebRenderEngine
 import com.wmobile.agent.network.WebFetchCallResult
 import com.wmobile.agent.network.WebFetchService
 import com.wmobile.agent.network.WebRenderMode
@@ -89,7 +89,7 @@ private data class ProcessedText(
 private class ResponseTooLargeException : IOException("响应体超过大小限制")
 
 class WebFetchTool(
-    private val webViewEngine: HeadlessWebViewEngine,
+    private val renderEngine: WebRenderEngine,
     private val configStore: WebFetchConfigStore,
     private val fetchService: WebFetchService,
     private val baseClient: OkHttpClient = defaultClient(),
@@ -106,7 +106,7 @@ class WebFetchTool(
             "仅支持 mode=static 和 content=text，不支持 render、screenshot 或 content=html，" +
             "未配置或禁用时不会发请求，成功请求可能计费，需要 JavaScript 渲染或截图时请改用 local。" +
             "mode=static（默认）用 OkHttp 静态请求并解析 HTML；" +
-            "mode=render 用无头 WebView 执行 JavaScript 后提取渲染结果；" +
+            "mode=render 用 Cefrium 无头浏览器执行 JavaScript 后提取渲染结果；" +
             "mode=screenshot 渲染页面并截图返回 PNG 图片。" +
             "output=inline（默认）直接返回文本或图片附件，output=file 保存到工作区（省略 path 时自动使用 .agent/web/ 目录，deepseek 默认扩展名为 .md）。" +
             "content=text（默认）返回可读文本，content=html 返回原始或渲染后的 HTML（截图模式忽略，deepseek 不支持）。" +
@@ -122,7 +122,7 @@ class WebFetchTool(
                     listOf("local", "deepseek"),
                 ),
                 "mode" to stringEnumSchema(
-                    "获取模式：static（默认，静态 HTTP 请求）、render（无头 WebView 渲染后提取，仅 local）、screenshot（渲染并截图，仅 local）",
+                    "获取模式：static（默认，静态 HTTP 请求）、render（Cefrium 无头渲染后提取，仅 local）、screenshot（Cefrium 渲染并截图，仅 local）",
                     listOf("static", "render", "screenshot"),
                 ),
                 "output" to stringEnumSchema(
@@ -594,7 +594,7 @@ class WebFetchTool(
         } else {
             WebRenderMode.TEXT
         }
-        val result = webViewEngine.render(
+        val result = renderEngine.render(
             WebRenderRequest(
                 url = params.url.toString(),
                 mode = mode,
@@ -624,7 +624,7 @@ class WebFetchTool(
     }
 
     private suspend fun fetchScreenshot(params: FetchParams, context: ToolContext): ToolResult {
-        val result = webViewEngine.render(
+        val result = renderEngine.render(
             WebRenderRequest(
                 url = params.url.toString(),
                 mode = WebRenderMode.SCREENSHOT,

@@ -2,4 +2,6 @@
 <full-backup-content>
     <!-- Git 凭据由 Android Keystore 加密，密钥不可备份；同时显式排除凭据文件 -->
     <exclude domain="sharedpref" path="git_credentials.xml" />
+    <!-- Cefrium 浏览器引擎数据（会话缓存、Cookie、临时 Profile 等）不参与备份 -->
+    <exclude domain="root" path="app_cefrium" />
 </full-backup-content>

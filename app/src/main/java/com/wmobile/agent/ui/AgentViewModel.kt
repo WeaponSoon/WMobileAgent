@@ -1622,6 +1622,167 @@ class AgentViewModel(
     fun isFileBrowserImageItem(item: FileItem): Boolean =
         !item.isDirectory && classifyFile(item.name, item.mimeType.orEmpty()) == FileCategory.IMAGE
 
+    fun isFileBrowserHtmlItem(item: FileItem): Boolean {
+        if (item.isDirectory) return false
+        val ext = item.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext == "html" || ext == "htm" || ext == "xhtml") return true
+        val mime = item.mimeType?.lowercase(Locale.ROOT).orEmpty()
+        return mime == "text/html" || mime == "application/xhtml+xml"
+    }
+
+    fun openH5BrowserForFileBrowserItem(context: Context, item: FileItem) {
+        if (item.isDirectory) return
+        val current = _fileBrowserSession.value ?: return
+        try {
+            val intent = when (current.mode) {
+                FileBrowserMode.PRIVATE -> {
+                    val privateRoot = canonicalOrSelf(current.privateRootPath)
+                    val file = canonicalOrSelf(item.path)
+                    val parent = File(file).parentFile?.let { canonicalOrSelf(it.absolutePath) }
+                        ?: throw SecurityException("无法确定文件所在目录")
+                    if (!isPathWithin(parent, privateRoot)) {
+                        throw SecurityException("文件路径超出私有外部存储范围")
+                    }
+                    val hidden = if (parent == privateRoot) listOf(PRIVATE_HIDDEN_WEB_ENTRY) else emptyList()
+                    H5BrowserActivity.fileRootIntent(
+                        context = context,
+                        rootPath = parent,
+                        entryPath = File(file).name,
+                        hiddenTopLevelNames = hidden,
+                    )
+                }
+
+                FileBrowserMode.WORKSPACE -> {
+                    val workspace = current.workspace ?: throw IllegalStateException("工作区不存在")
+                    if (!workspace.treeUri.isNullOrBlank()) {
+                        val relative = item.path.replace('\\', '/').trim('/')
+                        if (relative.isEmpty()) throw IllegalArgumentException("文件路径为空")
+                        val parentRelative = relative.substringBeforeLast('/', "")
+                        val entryName = relative.substringAfterLast('/')
+                        H5BrowserActivity.safRootIntent(
+                            context = context,
+                            treeUri = workspace.treeUri,
+                            rootPrefix = parentRelative,
+                            entryPath = entryName,
+                        )
+                    } else {
+                        val root = canonicalOrSelf(workspace.rootPath)
+                        val file = canonicalOrSelf(item.path)
+                        if (!isPathWithin(file, root)) {
+                            throw SecurityException("文件路径超出工作区范围")
+                        }
+                        val parent = File(file).parentFile?.let { canonicalOrSelf(it.absolutePath) }
+                            ?: throw SecurityException("无法确定文件所在目录")
+                        H5BrowserActivity.fileRootIntent(
+                            context = context,
+                            rootPath = parent,
+                            entryPath = File(file).name,
+                        )
+                    }
+                }
+            }
+            startH5Browser(context, intent)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            toast("无法打开调试浏览器：${t.message ?: "未知错误"}")
+        }
+    }
+
+    fun openH5BrowserForCurrentDirectory(context: Context) {
+        val current = _fileBrowserSession.value ?: return
+        try {
+            val intent = when (current.mode) {
+                FileBrowserMode.PRIVATE -> {
+                    val privateRoot = canonicalOrSelf(current.privateRootPath)
+                    val dir = canonicalOrSelf(current.currentPath.ifBlank { current.privateRootPath })
+                    if (!isPathWithin(dir, privateRoot) || isGlobalPrivatePath(privateRoot, dir)) {
+                        throw SecurityException("当前目录不允许作为 Web 根目录")
+                    }
+                    if (!File(dir).isDirectory) {
+                        throw IllegalStateException("当前目录不存在")
+                    }
+                    val hidden = if (dir == privateRoot) listOf(PRIVATE_HIDDEN_WEB_ENTRY) else emptyList()
+                    H5BrowserActivity.fileRootIntent(
+                        context = context,
+                        rootPath = dir,
+                        hiddenTopLevelNames = hidden,
+                    )
+                }
+
+                FileBrowserMode.WORKSPACE -> {
+                    val workspace = current.workspace ?: throw IllegalStateException("工作区不存在")
+                    if (!workspace.treeUri.isNullOrBlank()) {
+                        val prefix = current.currentPath.replace('\\', '/').trim('/')
+                        H5BrowserActivity.safRootIntent(
+                            context = context,
+                            treeUri = workspace.treeUri,
+                            rootPrefix = prefix,
+                        )
+                    } else {
+                        val root = canonicalOrSelf(workspace.rootPath)
+                        val currentPath = current.currentPath
+                        val dir = when {
+                            currentPath.isBlank() -> root
+                            File(currentPath).isAbsolute -> canonicalOrSelf(currentPath)
+                            else -> canonicalOrSelf(File(root, currentPath).absolutePath)
+                        }
+                        if (!isPathWithin(dir, root)) {
+                            throw SecurityException("当前目录超出工作区范围")
+                        }
+                        if (!File(dir).isDirectory) {
+                            throw IllegalStateException("当前目录不存在")
+                        }
+                        H5BrowserActivity.fileRootIntent(context = context, rootPath = dir)
+                    }
+                }
+            }
+            startH5Browser(context, intent)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            toast("无法打开调试浏览器：${t.message ?: "未知错误"}")
+        }
+    }
+
+    fun openH5BrowserForWorkspace(context: Context, workspaceId: String) {
+        viewModelScope.launch {
+            try {
+                val workspace = repository.getWorkspace(workspaceId)
+                    ?: throw IllegalStateException("工作区不存在")
+                val intent = if (!workspace.treeUri.isNullOrBlank()) {
+                    H5BrowserActivity.safRootIntent(
+                        context = context,
+                        treeUri = workspace.treeUri,
+                    )
+                } else {
+                    if (workspace.rootPath.isBlank()) {
+                        throw IllegalStateException("工作区未配置本地路径")
+                    }
+                    H5BrowserActivity.fileRootIntent(
+                        context = context,
+                        rootPath = canonicalOrSelf(workspace.rootPath),
+                    )
+                }
+                startH5Browser(context, intent)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                toast("无法打开调试浏览器：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    private fun startH5Browser(context: Context, intent: Intent) {
+        if (context !is android.app.Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    private fun isPathWithin(path: String, root: String): Boolean {
+        val candidate = canonicalOrSelf(path)
+        val base = canonicalOrSelf(root)
+        return candidate == base || candidate.startsWith(base + File.separator)
+    }
+
     suspend fun readFileBrowserText(item: FileItem): String {
         val session = _fileBrowserSession.value ?: throw IllegalStateException("文件浏览器未打开")
         return withContext(Dispatchers.IO) {
@@ -2662,5 +2823,6 @@ class AgentViewModel(
         private const val QUOTA_CACHE_MS = 90_000L
         private const val QUOTA_REFRESH_INTERVAL_MS = 90_000L
         private const val QUOTA_MANUAL_DEBOUNCE_MS = 5_000L
+        private const val PRIVATE_HIDDEN_WEB_ENTRY = "global"
     }
 }

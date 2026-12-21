@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,6 +66,7 @@ fun WorkspaceScreen(viewModel: AgentViewModel) {
     val missingWorkspaceIds by viewModel.missingWorkspaceIds.collectAsStateWithLifecycle()
     val allFilesAccessGranted by viewModel.allFilesAccessGranted.collectAsStateWithLifecycle()
     val browserSession by viewModel.fileBrowserSession.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Workspace?>(null) }
     var deleteTarget by remember { mutableStateOf<Workspace?>(null) }
@@ -223,6 +225,7 @@ fun WorkspaceScreen(viewModel: AgentViewModel) {
                             workspace = workspace,
                             isMissing = workspace.id in missingWorkspaceIds,
                             onOpen = { viewModel.openWorkspaceFileBrowser(workspace.id) },
+                            onDebugWeb = { viewModel.openH5BrowserForWorkspace(context, workspace.id) },
                             onRename = { renameTarget = workspace },
                             onDelete = { deleteTarget = workspace },
                         )
@@ -296,6 +299,7 @@ private fun WorkspaceCard(
     workspace: Workspace,
     isMissing: Boolean,
     onOpen: () -> Unit,
+    onDebugWeb: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -348,6 +352,13 @@ private fun WorkspaceCard(
                         } else {
                             MaterialTheme.colorScheme.onSecondaryContainer
                         },
+                    )
+                }
+                IconButton(onClick = onDebugWeb) {
+                    Icon(
+                        imageVector = Icons.Default.Language,
+                        contentDescription = "作为 Web 根目录调试",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 IconButton(onClick = onRename) {

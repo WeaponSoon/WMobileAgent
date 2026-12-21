@@ -1,0 +1,40 @@
+WMobileAgent Third-Party Notices
+================================
+
+Cefrium SDK 0.23.0 (Chromium Embedded Framework for Android)
+------------------------------------------------------------
+Components:
+  - com.cefrium:cefrium-sdk-core:0.23.0
+  - com.cefrium:cefrium-native-libre-arm64-v8a:0.23.0
+  - com.cefrium Gradle plugin 0.23.0 (build-time only)
+  - Embedded Chromium 158.0.8127.18 and CEF-based libcef.so
+
+License:
+  Cefrium SDK and the bundled CEF/Chromium engine are distributed under the
+  GNU Lesser General Public License, version 3 or (at your option) any later
+  version (LGPL-3.0-or-later). A copy of the license text is included at:
+    assets/licenses/LGPL-3.0-or-later.txt
+
+Upstream project / corresponding source:
+  https://codeberg.org/cefrium/cef-android
+  https://cefrium.com
+
+  The Cefrium engine libraries are used as unmodified prebuilt artifacts from
+  the official com.cefrium Maven repository. The application links to the
+  engine through Cefrium's public Java/JNI API and does not impose technical
+  restrictions on replacing libcef.so or on reverse engineering for debugging
+  modifications of the LGPL-covered library. Release builds keep code
+  minification disabled so that stack traces and binary inspection remain
+  possible. WMobileAgent source code is available at:
+    https://github.com/WeaponSoon/WMobileAgent
+
+  Chromium and other third-party components embedded in Cefrium remain under
+  their respective licenses; see the Cefrium upstream distribution for the
+  complete notices and source references.
+
+Other third-party libraries
+---------------------------
+WMobileAgent also uses AndroidX, Kotlin, Kotlin Coroutines, kotlinx.serialization,
+OkHttp, Jsoup, Coil, compose-richtext, RichText and Material Icons; their
+license notices are provided by their respective upstream projects and
+distributed metadata.

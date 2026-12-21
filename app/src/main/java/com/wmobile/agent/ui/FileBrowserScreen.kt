@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -149,6 +150,12 @@ fun FileBrowserScreen(
                 }
             },
             actions = {
+                IconButton(
+                    onClick = { viewModel.openH5BrowserForCurrentDirectory(context) },
+                    enabled = !session.loading && !session.busy,
+                ) {
+                    Icon(Icons.Default.Language, contentDescription = "在调试浏览器打开当前目录")
+                }
                 IconButton(
                     onClick = { viewModel.refreshFileBrowser() },
                     enabled = !session.loading && !session.busy,
@@ -323,20 +330,25 @@ fun FileBrowserScreen(
                             items = session.items,
                             key = { item -> item.id.ifBlank { item.path } },
                         ) { item ->
+                            val isHtml = viewModel.isFileBrowserHtmlItem(item)
                             FileItemRow(
                                 item = item,
+                                isHtml = isHtml,
                                 enabled = !session.busy,
                                 onOpen = {
                                     if (item.isDirectory) {
                                         viewModel.navigateFileBrowser(item.path)
                                     } else {
                                         when {
+                                            isHtml -> viewModel.openH5BrowserForFileBrowserItem(context, item)
                                             viewModel.isFileBrowserTextItem(item) -> textEditorItem = item
                                             viewModel.isFileBrowserImageItem(item) -> imagePreviewItem = item
                                             else -> viewModel.openFileBrowserItem(context, item)
                                         }
                                     }
                                 },
+                                onOpenHtml = { viewModel.openH5BrowserForFileBrowserItem(context, item) },
+                                onEditText = { textEditorItem = item },
                                 onOpenWith = { viewModel.openFileBrowserItem(context, item, forceChooser = true) },
                                 onShare = { viewModel.shareFileBrowserItem(context, item) },
                                 onCopy = { viewModel.copyFileBrowserItem(item) },
@@ -473,8 +485,11 @@ fun FileBrowserScreen(
 @Composable
 private fun FileItemRow(
     item: FileItem,
+    isHtml: Boolean,
     enabled: Boolean,
     onOpen: () -> Unit,
+    onOpenHtml: () -> Unit,
+    onEditText: () -> Unit,
     onOpenWith: () -> Unit,
     onShare: () -> Unit,
     onCopy: () -> Unit,
@@ -548,6 +563,22 @@ private fun FileItemRow(
                     onDismissRequest = { menuExpanded = false },
                 ) {
                     if (!item.isDirectory) {
+                        if (isHtml) {
+                            DropdownMenuItem(
+                                text = { Text("用调试浏览器打开") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenHtml()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("文本编辑") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onEditText()
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("用其他应用打开") },
                             onClick = {

@@ -15,7 +15,7 @@ import com.wmobile.agent.network.DefaultProviderQuotaService
 import com.wmobile.agent.command.CommandTaskManager
 import com.wmobile.agent.command.GitAuthManager
 import com.wmobile.agent.command.GitCommandService
-import com.wmobile.agent.network.HeadlessWebViewEngine
+import com.wmobile.agent.network.CefriumWebRenderEngine
 import com.wmobile.agent.runtime.DefaultSessionManager
 import com.wmobile.agent.tools.DefaultToolExecutor
 import kotlinx.coroutines.CoroutineScope
@@ -43,7 +43,7 @@ class AgentApplication : Application() {
         val fetchConfigStore = RoomWebFetchConfigStore(this)
         val webFetchService = DeepSeekWebFetchService()
         val providerQuotaService = DefaultProviderQuotaService()
-        val webViewEngine = HeadlessWebViewEngine()
+        val renderEngine = CefriumWebRenderEngine(this)
         val commandTaskManager = CommandTaskManager(this, applicationScope)
         val gitCredentialStore = GitCredentialStore(this)
         val gitAuthManager = GitAuthManager(this, gitCredentialStore)
@@ -54,7 +54,7 @@ class AgentApplication : Application() {
             gitAuthManager,
             searchConfigStore,
             webSearchService,
-            webViewEngine,
+            renderEngine,
             fetchConfigStore,
             webFetchService,
         )
@@ -84,7 +84,7 @@ class AgentApplication : Application() {
             fetchConfigStore,
             webFetchService,
             providerQuotaService,
-            webViewEngine,
+            renderEngine,
             applicationScope,
         )
         applicationScope.launch { repository.ensureDefaults() }

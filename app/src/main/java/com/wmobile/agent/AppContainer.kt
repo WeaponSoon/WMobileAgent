@@ -9,7 +9,7 @@ import com.wmobile.agent.domain.WebSearchConfigStore
 import com.wmobile.agent.command.CommandTaskManager
 import com.wmobile.agent.command.GitAuthManager
 import com.wmobile.agent.command.GitCommandService
-import com.wmobile.agent.network.HeadlessWebViewEngine
+import com.wmobile.agent.network.WebRenderEngine
 import com.wmobile.agent.network.ModelGateway
 import com.wmobile.agent.network.ProviderQuotaService
 import com.wmobile.agent.network.WebFetchService
@@ -32,6 +32,6 @@ data class AppContainer(
     val fetchConfigStore: WebFetchConfigStore,
     val webFetchService: WebFetchService,
     val providerQuotaService: ProviderQuotaService,
-    val webViewEngine: HeadlessWebViewEngine,
+    val renderEngine: WebRenderEngine,
     val applicationScope: CoroutineScope,
 )
