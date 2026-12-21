@@ -1,5 +1,6 @@
 package com.wmobile.agent.tools
 
+import android.net.Uri
 import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
 import com.wmobile.agent.domain.WebFetchConfigStatus
@@ -13,6 +14,7 @@ import com.wmobile.agent.network.WebFetchService
 import com.wmobile.agent.network.WebRenderMode
 import com.wmobile.agent.network.WebRenderRequest
 import com.wmobile.agent.network.WebRenderResult
+import com.wmobile.agent.network.WebFetchRenderPolicy
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -69,7 +71,7 @@ private enum class FetchContent(val value: String) {
 
 private data class FetchParams(
     val originalUrl: String,
-    val url: HttpUrl,
+    val url: HttpUrl?,
     val provider: FetchProvider,
     val mode: FetchMode,
     val output: FetchOutput,
@@ -86,6 +88,11 @@ private data class ProcessedText(
     val contentType: String,
 )
 
+private data class RenderFileAccess(
+    val normalizedUrl: String,
+    val allowedFileRoot: String,
+)
+
 private class ResponseTooLargeException : IOException("响应体超过大小限制")
 
 class WebFetchTool(
@@ -96,7 +103,7 @@ class WebFetchTool(
 ) : AgentTool {
     override val definition: ToolDefinition = ToolDefinition(
         name = "web_fetch",
-        description = "获取指定 http/https 网页内容。选择供应商前可用 web_provider_status 查询配置状态。" +
+        description = "获取指定 http/https 网页内容；provider=local 的 render/screenshot 也支持打开当前工作区内的 file:// 本地 HTML 文件。选择供应商前可用 web_provider_status 查询配置状态。" +
             "如果 DeepSeek 已正确配置且任务只需要静态网页正文或 Markdown，应优先使用 provider=deepseek；" +
             "供应商未配置、已禁用或调用失败时，应对同一任务改用 provider=local 回退；" +
             "需要原始 HTML、JavaScript 渲染、截图或供应商无法满足的其他要求时，也使用 provider=local。" +
@@ -108,6 +115,9 @@ class WebFetchTool(
             "mode=static（默认）用 OkHttp 静态请求并解析 HTML；" +
             "mode=render 用 Cefrium 无头浏览器执行 JavaScript 后提取渲染结果；" +
             "mode=screenshot 渲染页面并截图返回 PNG 图片。" +
+            "provider=local 且 mode=render/screenshot 时，url 还支持当前本地工作区内的 file:// 绝对路径（不支持 SAF 工作区）；" +
+            "file:// 页面只能加载工作区内的本地子资源，静态获取与 deepseek 不支持 file://；" +
+            "包含 ES Module、fetch 或跨文件资源的页面仍建议使用本地 127.0.0.1 静态服务器。" +
             "output=inline（默认）直接返回文本或图片附件，output=file 保存到工作区（省略 path 时自动使用 .agent/web/ 目录，deepseek 默认扩展名为 .md）。" +
             "content=text（默认）返回可读文本，content=html 返回原始或渲染后的 HTML（截图模式忽略，deepseek 不支持）。" +
             "整个操作默认超时 10 秒（timeoutSeconds 范围 1～120）；render/screenshot 在页面完成后额外等待 waitMillis（默认 500 毫秒，计入总超时）；" +
@@ -115,7 +125,7 @@ class WebFetchTool(
             "不支持包含用户名或密码的 URL。",
         parameters = objectSchema(
             properties = mapOf(
-                "url" to stringSchema("要获取的网页地址，必须是有效的 http/https URL，不能包含用户名或密码"),
+                "url" to stringSchema("要获取的网页地址：有效的 http/https URL（不能包含用户名或密码）；provider=local 且 mode=render/screenshot 时也支持当前本地工作区内的 file:// 绝对路径"),
                 "provider" to stringEnumSchema(
                     "获取供应商：local（默认，本机静态请求/无头渲染/截图，不依赖外部 API）、" +
                         "deepseek（使用设置中的 DeepSeek Fetch API 静态获取并返回 Markdown，仅支持 mode=static、content=text，可能计费）",
@@ -199,6 +209,11 @@ class WebFetchTool(
                 )
             }
         }
+        if (url == null && (provider == FetchProvider.DEEPSEEK || mode == FetchMode.STATIC)) {
+            throw IllegalArgumentException(
+                "参数 url 无效：file:// 仅支持 provider=local 的 mode=render/screenshot（静态获取与 deepseek 仅支持 http/https）",
+            )
+        }
         val path = arguments.optionalString("path")?.takeIf { it.isNotBlank() }
         val timeoutSeconds = arguments.optionalInt("timeoutSeconds") ?: 10
         if (timeoutSeconds !in 1..120) {
@@ -228,7 +243,16 @@ class WebFetchTool(
         )
     }
 
-    private fun parseFetchUrl(raw: String): HttpUrl {
+    private fun parseFetchUrl(raw: String): HttpUrl? {
+        val schemePrefix = raw.substringBefore(':', missingDelimiterValue = "").lowercase(Locale.ROOT)
+        if (schemePrefix == "file") {
+            if (raw.any { it.code < 0x20 || it.code == 0x7F }) {
+                throw IllegalArgumentException("参数 url 无效：file:// 地址包含非法控制字符")
+            }
+            WebFetchRenderPolicy.resolveFileUrl(raw)
+                ?: throw IllegalArgumentException("参数 url 无效：不是合法的 file:// 绝对路径")
+            return null
+        }
         if (raw.any { it.isWhitespace() }) {
             throw IllegalArgumentException("参数 url 无效：地址不能包含空白字符")
         }
@@ -239,7 +263,7 @@ class WebFetchTool(
         }
         val scheme = uri.scheme?.lowercase(Locale.ROOT)
         if (scheme != "http" && scheme != "https") {
-            throw IllegalArgumentException("参数 url 无效：仅支持 http/https 地址")
+            throw IllegalArgumentException("参数 url 无效：仅支持 http/https 地址，或 render/screenshot 使用当前工作区内的 file:// 地址")
         }
         if (uri.rawUserInfo != null || uri.rawAuthority?.contains('@') == true) {
             throw IllegalArgumentException("参数 url 无效：不支持包含用户名或密码的 URL")
@@ -341,6 +365,8 @@ class WebFetchTool(
     }
 
     private suspend fun fetchStatic(params: FetchParams, context: ToolContext): ToolResult {
+        val httpUrl = params.url
+            ?: return ToolResult("内部错误：静态获取不支持 file:// 地址", isError = true)
         val timeoutSeconds = params.timeoutSeconds.toLong()
         val client = baseClient.newBuilder()
             .callTimeout(timeoutSeconds, TimeUnit.SECONDS)
@@ -349,7 +375,7 @@ class WebFetchTool(
             .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
             .build()
         val request = Request.Builder()
-            .url(params.url)
+            .url(httpUrl)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5")
             .get()
             .build()
@@ -588,18 +614,59 @@ class WebFetchTool(
         return runCatching { java.nio.charset.Charset.forName(name) }.getOrNull()
     }
 
+    private fun resolveRenderFileAccess(url: String, context: ToolContext): Result<RenderFileAccess?> {
+        if (WebFetchRenderPolicy.schemeOf(url) != "file") return Result.success(null)
+        val workspace = context.workspace
+        if (!workspace.treeUri.isNullOrBlank()) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "当前工作区通过 SAF 目录授权，file:// 仅支持普通本地目录工作区；" +
+                        "请使用 H5 调试浏览器的内置本地服务器或改用普通本地工作区",
+                ),
+            )
+        }
+        val rootPath = workspace.rootPath.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalArgumentException("当前工作区未配置本地路径，无法打开 file:// 文件"))
+        val root = runCatching { File(rootPath).canonicalFile }.getOrNull()
+            ?: return Result.failure(IllegalArgumentException("当前工作区路径无效：$rootPath"))
+        if (!root.isDirectory) {
+            return Result.failure(IllegalArgumentException("当前工作区目录不存在：$rootPath"))
+        }
+        val file = WebFetchRenderPolicy.resolveFileUrl(url)
+            ?: return Result.failure(IllegalArgumentException("参数 url 无效：不是合法的 file:// 绝对路径"))
+        if (!WebFetchRenderPolicy.isWithinRoot(file, root)) {
+            return Result.failure(IllegalArgumentException("file:// 地址超出当前工作区范围：${file.path}"))
+        }
+        if (!file.exists()) {
+            return Result.failure(IllegalArgumentException("工作区文件不存在：${file.path}"))
+        }
+        if (!file.isFile) {
+            return Result.failure(IllegalArgumentException("file:// 只能打开工作区内的普通文件：${file.path}"))
+        }
+        return Result.success(
+            RenderFileAccess(
+                normalizedUrl = Uri.fromFile(file).toString(),
+                allowedFileRoot = root.absolutePath,
+            ),
+        )
+    }
+
     private suspend fun fetchRendered(params: FetchParams, context: ToolContext): ToolResult {
         val mode = if (params.content == FetchContent.HTML) {
             WebRenderMode.HTML
         } else {
             WebRenderMode.TEXT
         }
+        val fileAccess = resolveRenderFileAccess(params.originalUrl, context).getOrElse { error ->
+            return ToolResult(error.message?.takeIf { it.isNotBlank() } ?: "无法打开本地文件", isError = true)
+        }
         val result = renderEngine.render(
             WebRenderRequest(
-                url = params.url.toString(),
+                url = fileAccess?.normalizedUrl ?: params.originalUrl,
                 mode = mode,
                 waitMillis = params.waitMillis,
                 fullPage = false,
+                allowedFileRoot = fileAccess?.allowedFileRoot,
             ),
         )
         return when (result) {
@@ -624,12 +691,16 @@ class WebFetchTool(
     }
 
     private suspend fun fetchScreenshot(params: FetchParams, context: ToolContext): ToolResult {
+        val fileAccess = resolveRenderFileAccess(params.originalUrl, context).getOrElse { error ->
+            return ToolResult(error.message?.takeIf { it.isNotBlank() } ?: "无法打开本地文件", isError = true)
+        }
         val result = renderEngine.render(
             WebRenderRequest(
-                url = params.url.toString(),
+                url = fileAccess?.normalizedUrl ?: params.originalUrl,
                 mode = WebRenderMode.SCREENSHOT,
                 waitMillis = params.waitMillis,
                 fullPage = params.fullPage,
+                allowedFileRoot = fileAccess?.allowedFileRoot,
             ),
         )
         return when (result) {

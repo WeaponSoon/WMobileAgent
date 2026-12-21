@@ -1,8 +1,13 @@
 package com.wmobile.agent.network
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class WebFetchRenderPolicyTest {
     @Test
@@ -27,7 +32,7 @@ class WebFetchRenderPolicyTest {
     }
 
     @Test
-    fun subresourcesAllowSafeSchemesAndBlockLocalFiles() {
+    fun subresourcesAllowSafeSchemesAndBlockUnscopedLocalFiles() {
         assertTrue(WebFetchRenderPolicy.isSubresourceAllowed("https://cdn.example.com/app.js"))
         assertTrue(WebFetchRenderPolicy.isSubresourceAllowed("http://127.0.0.1:8080/texture.png"))
         assertTrue(WebFetchRenderPolicy.isSubresourceAllowed("data:image/png;base64,AAAA"))
@@ -40,5 +45,60 @@ class WebFetchRenderPolicyTest {
         assertFalse(WebFetchRenderPolicy.isSubresourceAllowed("javascript:alert(1)"))
         assertFalse(WebFetchRenderPolicy.isSubresourceAllowed("ws://127.0.0.1:8080/socket"))
         assertFalse(WebFetchRenderPolicy.isSubresourceAllowed(null))
+    }
+
+    @Test
+    fun parsesFileUrlsAndRejectsOtherHostsAndRelativePaths() {
+        assertEquals(
+            File("/tmp/a b.html").canonicalFile,
+            WebFetchRenderPolicy.resolveFileUrl("file:///tmp/a%20b.html"),
+        )
+        assertEquals(
+            File("/tmp/本地 页面.html").canonicalFile,
+            WebFetchRenderPolicy.resolveFileUrl("file:///tmp/本地 页面.html"),
+        )
+        assertEquals(
+            File("/tmp/local.html").canonicalFile,
+            WebFetchRenderPolicy.resolveFileUrl("file://localhost/tmp/local.html"),
+        )
+        assertEquals(
+            File("/tmp/only.html").canonicalFile,
+            WebFetchRenderPolicy.resolveFileUrl("file:/tmp/only.html?x=1#frag"),
+        )
+        assertNull(WebFetchRenderPolicy.resolveFileUrl("file://remote-host/tmp/a.html"))
+        assertNull(WebFetchRenderPolicy.resolveFileUrl("file:relative.html"))
+        assertNull(WebFetchRenderPolicy.resolveFileUrl("file:///tmp/%zz.html"))
+        assertNull(WebFetchRenderPolicy.resolveFileUrl("file:///tmp/a%00b.html"))
+        assertNull(WebFetchRenderPolicy.resolveFileUrl("https://example.com/index.html"))
+    }
+
+    @Test
+    fun allowsFileUrlsOnlyInsideAllowedWorkspaceRoot() {
+        val root = Files.createTempDirectory("wmobile-webfetch-root").toFile()
+        val sub = File(root, "sub").apply { assertTrue(mkdirs()) }
+        val index = File(sub, "index.html").apply { writeText("<h1>ok</h1>") }
+        val spaced = File(sub, "a b.html").apply { writeText("<h1>space</h1>") }
+        val outsideDir = Files.createTempDirectory("wmobile-webfetch-outside").toFile()
+        val outside = File(outsideDir, "outside.html").apply { writeText("outside") }
+        try {
+            val rootPath = root.canonicalPath
+            assertTrue(WebFetchRenderPolicy.isWorkspaceFileAllowed(index.toURI().toString(), rootPath))
+            assertTrue(WebFetchRenderPolicy.isWorkspaceFileAllowed(spaced.toURI().toString(), rootPath))
+            assertTrue(WebFetchRenderPolicy.isWorkspaceFileAllowed("file://${spaced.canonicalPath}", rootPath))
+            assertTrue(WebFetchRenderPolicy.isSubresourceAllowed(index.toURI().toString(), rootPath))
+            assertTrue(WebFetchRenderPolicy.isSubresourceAllowed(spaced.toURI().toString(), rootPath))
+
+            assertFalse(WebFetchRenderPolicy.isWorkspaceFileAllowed(outside.toURI().toString(), rootPath))
+            assertFalse(WebFetchRenderPolicy.isWorkspaceFileAllowed("file://${sub.canonicalPath}/../index.html", rootPath))
+            assertFalse(WebFetchRenderPolicy.isSubresourceAllowed(outside.toURI().toString(), rootPath))
+            assertFalse(WebFetchRenderPolicy.isWorkspaceFileAllowed(root.toURI().toString(), rootPath))
+            assertFalse(WebFetchRenderPolicy.isWorkspaceFileAllowed("file:///etc/hosts", rootPath))
+            assertFalse(WebFetchRenderPolicy.isWorkspaceFileAllowed(index.toURI().toString(), null))
+            assertFalse(WebFetchRenderPolicy.isWorkspaceFileAllowed("file:///tmp/not-there.html", rootPath))
+            assertNotNull(WebFetchRenderPolicy.resolveFileUrl(index.toURI().toString()))
+        } finally {
+            root.deleteRecursively()
+            outsideDir.deleteRecursively()
+        }
     }
 }

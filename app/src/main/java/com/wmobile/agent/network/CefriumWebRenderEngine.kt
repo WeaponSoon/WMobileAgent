@@ -35,6 +35,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.UUID
@@ -182,6 +184,9 @@ class CefriumWebRenderEngine(
         private var loaded = false
         private var resizeInProgress = false
         private var finalUrl = request.url
+        private val allowedFileRoot: String? = request.allowedFileRoot
+            ?.takeIf { it.isNotBlank() }
+            ?.let { path -> runCatching { File(path).canonicalPath }.getOrNull() }
 
         private var latestFrame: Frame? = null
         private var frameSequence = 0L
@@ -348,10 +353,10 @@ class CefriumWebRenderEngine(
                     val isMain = request?.isForMainFrame ?: true
                     val allowed = if (isMain) {
                         val allowBlank = !mainNavigationAllowed && url.equals("about:blank", ignoreCase = true)
-                        allowBlank || WebFetchRenderPolicy.isHttpUrlAllowed(url)
+                        allowBlank || isAllowedPageUrl(url)
                     } else {
                         val allowBlank = url.equals("about:blank", ignoreCase = true)
-                        allowBlank || WebFetchRenderPolicy.isHttpUrlAllowed(url)
+                        allowBlank || isAllowedPageUrl(url)
                     }
                     if (!allowed) {
                         if (isMain) {
@@ -371,13 +376,13 @@ class CefriumWebRenderEngine(
                 }
 
                 override fun onUrlChanged(browser: CefriumBrowser?, url: String?) {
-                    if (!url.isNullOrBlank() && WebFetchRenderPolicy.isHttpUrlAllowed(url)) {
+                    if (!url.isNullOrBlank() && isAllowedPageUrl(url)) {
                         finalUrl = url
                     }
                 }
 
                 override fun onLoadStart(browser: CefriumBrowser?, url: String?) {
-                    if (!url.isNullOrBlank() && WebFetchRenderPolicy.isHttpUrlAllowed(url)) {
+                    if (!url.isNullOrBlank() && isAllowedPageUrl(url)) {
                         finalUrl = url
                     }
                 }
@@ -458,12 +463,18 @@ class CefriumWebRenderEngine(
             })
         }
 
+        private fun isAllowedPageUrl(url: String?): Boolean =
+            WebFetchRenderPolicy.isHttpUrlAllowed(url) ||
+                WebFetchRenderPolicy.isWorkspaceFileAllowed(url, allowedFileRoot)
+
+        private fun isAllowedSubresourceUrl(url: String?): Boolean =
+            WebFetchRenderPolicy.isSubresourceAllowed(url, allowedFileRoot)
+
         private fun handleRequestCheck(url: String?, isMainFrame: Boolean): Boolean {
             val blocked = if (isMainFrame) {
-                !url.equals("about:blank", ignoreCase = true) &&
-                    !WebFetchRenderPolicy.isHttpUrlAllowed(url)
+                !url.equals("about:blank", ignoreCase = true) && !isAllowedPageUrl(url)
             } else {
-                !WebFetchRenderPolicy.isSubresourceAllowed(url)
+                !isAllowedSubresourceUrl(url)
             }
             if (blocked) {
                 if (isMainFrame) {
@@ -477,10 +488,19 @@ class CefriumWebRenderEngine(
 
         private fun blockedNavigationMessage(url: String?): String {
             val scheme = WebFetchRenderPolicy.schemeOf(url)
-            return if ((scheme == "http" || scheme == "https") && !WebFetchRenderPolicy.isHttpUrlAllowed(url)) {
-                "已拦截非本机 HTTP 明文请求：${url ?: "(空)"}"
-            } else {
-                "已拦截非 http/https 主文档请求：${url ?: "(空)"}"
+            return when {
+                (scheme == "http" || scheme == "https") && !WebFetchRenderPolicy.isHttpUrlAllowed(url) ->
+                    "已拦截非本机 HTTP 明文请求：${url ?: "(空)"}"
+
+                scheme == "file" -> {
+                    if (allowedFileRoot == null) {
+                        "已拦截 file:// 访问（仅允许当前工作区内的本地文件）：${url ?: "(空)"}"
+                    } else {
+                        "已拦截当前工作区之外的 file:// 文件：${url ?: "(空)"}"
+                    }
+                }
+
+                else -> "已拦截非 http/https/file 主文档请求：${url ?: "(空)"}"
             }
         }
 
@@ -757,7 +777,7 @@ class CefriumWebRenderEngine(
 
         private fun currentUrl(): String {
             val live = browser?.url
-            if (!live.isNullOrBlank() && WebFetchRenderPolicy.isHttpUrlAllowed(live)) return live
+            if (!live.isNullOrBlank() && isAllowedPageUrl(live)) return live
             return finalUrl.ifBlank { request.url }
         }
 
@@ -854,12 +874,69 @@ internal object WebFetchRenderPolicy {
         return EndpointSecurityPolicy.isLocalHost(parsed.host)
     }
 
-    fun isSubresourceAllowed(url: String?): Boolean {
+    fun isSubresourceAllowed(url: String?, allowedFileRoot: String? = null): Boolean {
         val raw = url?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         return when (schemeOf(raw)) {
             "http", "https" -> isHttpUrlAllowed(raw)
             "data", "blob", "about" -> true
+            "file" -> isWorkspaceFileAllowed(raw, allowedFileRoot)
             else -> false
         }
+    }
+
+    /**
+     * 将 file:// 地址解析为规范本地文件路径。支持：
+     * - file:///absolute/path
+     * - file://localhost/absolute/path
+     * - file:/absolute/path
+     * 支持未编码空格与 UTF-8 百分号编码；拒绝远程主机名、相对路径、NUL 字节和非法转义。
+     */
+    fun resolveFileUrl(url: String?): File? {
+        val raw = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (!raw.startsWith("file:", ignoreCase = true)) return null
+        var rest = raw.substring(5)
+        if (rest.any { it == '\u0000' || it == '\r' || it == '\n' }) return null
+        rest = rest.substringBefore('#').substringBefore('?')
+        val pathPart: String
+        if (rest.startsWith("//")) {
+            val afterSlashes = rest.substring(2)
+            val slash = afterSlashes.indexOf('/')
+            val authority = if (slash >= 0) afterSlashes.substring(0, slash) else afterSlashes
+            if (authority.isNotEmpty() && !authority.equals("localhost", ignoreCase = true)) return null
+            pathPart = if (slash >= 0) afterSlashes.substring(slash) else "/"
+        } else if (rest.startsWith("/")) {
+            pathPart = rest
+        } else {
+            return null
+        }
+        if (pathPart.isEmpty() || !pathPart.startsWith("/")) return null
+        val decoded = try {
+            URLDecoder.decode(pathPart.replace("+", "%2B"), Charsets.UTF_8.name())
+        } catch (_: Exception) {
+            return null
+        }
+        if (decoded.isEmpty() || !decoded.startsWith("/") || decoded.any { it.code < 0x20 || it.code == 0x7F }) return null
+        return try {
+            File(decoded).canonicalFile
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun isWithinRoot(file: File, root: File): Boolean {
+        val canonicalFile = runCatching { file.canonicalFile }.getOrNull() ?: return false
+        val canonicalRoot = runCatching { root.canonicalFile }.getOrNull() ?: return false
+        val filePath = canonicalFile.path
+        val rootPath = canonicalRoot.path
+        return filePath == rootPath || filePath.startsWith(rootPath + File.separator)
+    }
+
+    fun isWorkspaceFileAllowed(url: String?, allowedFileRoot: String?): Boolean {
+        val rootRaw = allowedFileRoot?.takeIf { it.isNotBlank() } ?: return false
+        val root = runCatching { File(rootRaw).canonicalFile }.getOrNull() ?: return false
+        if (!root.isDirectory) return false
+        val file = resolveFileUrl(url) ?: return false
+        if (!file.exists() || !file.isFile) return false
+        return isWithinRoot(file, root)
     }
 }

@@ -391,7 +391,7 @@ class CefriumWebRenderEngine(
   - 每次渲染使用临时 Profile，完成/超时/取消后关闭 Browser、清理 Profile 并 `reapUnusedRenderers()`
   - 支持 `render`（text/html）、`screenshot`（视口 / fullPage）、内容 5 MB 限制、fullPage 16384 高度与 3200 万像素限制
   - 保持懒加载：启动时不初始化引擎，首次 `web_fetch render/screenshot` 或打开调试浏览器时才启动
-  - 安全：仅允许 http/https 主文档与本机 HTTP；拦截非本机 HTTP 子资源、file/content/javascript 等；SSL 错误取消、重定向不绕过策略、弹窗/下载/权限/文件选择拒绝
+  - 安全：默认仅允许 http/https 主文档与本机 HTTP；`provider=local` 的 `render/screenshot` 允许当前普通本地工作区内的 `file://` 文件（主文档与子资源均严格限制在工作区根目录内，SAF 工作区暂不支持，静态获取与 deepseek 不支持 `file://`）；拦截非本机 HTTP 子资源、工作区外 file、content/javascript 等；SSL 错误取消、重定向不绕过策略、弹窗/下载/权限/文件选择拒绝
   - 新增 `WebFetchRenderPolicy` 与本地服务解析单元测试
 - H5 调试浏览器：
   - 新增 `H5BrowserActivity` + Compose 工具栏 + `CefriumBrowser.createWithSurface(...)`
@@ -416,6 +416,11 @@ class CefriumWebRenderEngine(
 - `web_fetch local screenshot`：
   - 视口截图 `1079x2400`，颜色正确（PNG 像素校验）
   - fullPage `1079x8138`，顶部/中部/底部红/绿/蓝区块均完整截取
+- OSR 本地工作区 `file://`：
+  - `render` 返回 `FILE_LOCAL_OK|protocol=file:|img=LOADED`，同目录相对图片作为工作区子资源正常加载
+  - `screenshot` 成功保存并有真实渐变渲染像素
+  - 工作区外 `file:///etc/hosts` 被拒绝（解析后位于 `/system/etc/hosts`）；`mode=static` 使用 file:// 被拒绝
+  - 第二个工作区本地文件可正常打开
 - OSR WebGL：`WEBGL_OK|WebGL 2.0 (OpenGL ES 3.0 Chromium)`，截图包含红色三角形与蓝色背景
 - OSR WebGPU：`navigator.gpu` 存在，但当前模拟器 in-process GPU（SwiftShader）无 adapter；需真机验证 WebGPU 适配器/渲染
 - 后台 OSR：发送任务后按 HOME，Activity 停止，前台服务存活期间成功渲染并返回结果
@@ -434,7 +439,7 @@ class CefriumWebRenderEngine(
   - 屏幕旋转不重建 Activity（configChanges 生效）
   - Release 包：启动与 Surface 调试浏览器正常；远程调试 socket 不监听
 - 现有工具回归冒烟：AI `python_exec`（Python 3.14.11）与 `git init/add/commit/log` 通过
-- 单元测试：43 个全部通过（新增 `WebFetchRenderPolicyTest`、`LocalWebServerParsingTest`）
+- 单元测试：45 个全部通过（新增 `WebFetchRenderPolicyTest`、`LocalWebServerParsingTest`）
 - 构建：Debug / Release 构建成功
 
 ### 实施中发现的 Cefrium 0.23.0 行为与规避
