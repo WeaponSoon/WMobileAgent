@@ -33,7 +33,11 @@ import com.wmobile.agent.ui.AppState
 import com.wmobile.agent.ui.FileDialogs
 import com.wmobile.agent.ui.MainScreen
 import kotlinx.coroutines.runBlocking
+import java.awt.Desktop
 import java.awt.Dimension
+import java.awt.Frame
+import java.awt.desktop.AppReopenedEvent
+import java.awt.desktop.AppReopenedListener
 import java.nio.file.Files
 import kotlin.system.exitProcess
 
@@ -75,6 +79,15 @@ fun main(args: Array<String>) {
         val showWindow: () -> Unit = {
             composeWindow?.let { window ->
                 runCatching {
+                    val desktop = if (Desktop.isDesktopSupported()) Desktop.getDesktop() else null
+                    if (desktop != null && desktop.isSupported(Desktop.Action.APP_REQUEST_FOREGROUND)) {
+                        desktop.requestForeground(true)
+                    }
+                }
+                runCatching {
+                    if (window.extendedState and Frame.ICONIFIED != 0) {
+                        window.extendedState = window.extendedState and Frame.ICONIFIED.inv()
+                    }
                     window.isVisible = true
                     window.toFront()
                     window.requestFocus()
@@ -84,6 +97,18 @@ fun main(args: Array<String>) {
         val quitApp: () -> Unit = {
             runCatching { state.shutdown() }
             exitApplication()
+        }
+
+        // 点击程序坞图标 / 重新打开应用时（窗口已隐藏或已经关闭）恢复主窗口
+        DisposableEffect(Unit) {
+            val desktop = runCatching { if (Desktop.isDesktopSupported()) Desktop.getDesktop() else null }.getOrNull()
+            val listener = AppReopenedListener { _: AppReopenedEvent -> showWindow() }
+            val registered = desktop != null &&
+                runCatching { desktop.isSupported(Desktop.Action.APP_EVENT_REOPENED) }.getOrDefault(false) &&
+                runCatching { desktop.addAppEventListener(listener) }.isSuccess
+            onDispose {
+                if (registered) runCatching { desktop?.removeAppEventListener(listener) }
+            }
         }
 
         Tray(
