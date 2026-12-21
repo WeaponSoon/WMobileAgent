@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
@@ -72,6 +74,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wmobile.agent.command.BackgroundTaskInfo
+import com.wmobile.agent.command.BackgroundTaskStatus
 import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
 import com.wmobile.agent.domain.Message
@@ -107,6 +111,7 @@ fun ChatScreen(state: AppState, sessionId: String) {
     val activeIds by state.activeSessionIds.collectAsState()
     val generatingIds by state.titleGenerationSessionIds.collectAsState()
     val contextUsage by state.contextUsage.collectAsState()
+    val backgroundTasks by state.backgroundTasks.collectAsState()
 
     val session = sessions.firstOrNull { it.id == sessionId } ?: return
     val workspace = workspaces.firstOrNull { it.id == session.workspaceId }
@@ -114,9 +119,14 @@ fun ChatScreen(state: AppState, sessionId: String) {
     val provider = model?.let { m -> providers.firstOrNull { it.id == m.providerId } }
     val isActive = sessionId in activeIds
     val isGeneratingTitle = sessionId in generatingIds
+    val sessionBackgroundTasks = remember(backgroundTasks, sessionId) {
+        backgroundTasks.filter { it.sessionId == sessionId }
+    }
 
     var showSettings by remember(sessionId) { mutableStateOf(false) }
     var showDeleteConfirm by remember(sessionId) { mutableStateOf(false) }
+    var showBackgroundTaskPanel by remember(sessionId) { mutableStateOf(false) }
+    var sessionKillTarget by remember { mutableStateOf<BackgroundTaskInfo?>(null) }
     var imageTarget by remember { mutableStateOf<ImageTarget?>(null) }
 
     val onLinkClick: (String) -> Unit = { raw ->
@@ -148,6 +158,9 @@ fun ChatScreen(state: AppState, sessionId: String) {
             contextUsage = contextUsage,
             isActive = isActive,
             isGeneratingTitle = isGeneratingTitle,
+            sessionBackgroundTasks = sessionBackgroundTasks,
+            showBackgroundTaskPanel = showBackgroundTaskPanel,
+            onToggleBackgroundTasks = { showBackgroundTaskPanel = !showBackgroundTaskPanel },
             onEditSettings = { showSettings = true },
             onDelete = { showDeleteConfirm = true },
         )
@@ -179,6 +192,15 @@ fun ChatScreen(state: AppState, sessionId: String) {
                 text = "模型所属供应商不存在，请前往“设置 → 模型与供应商”检查配置。",
                 container = MaterialTheme.colorScheme.errorContainer,
                 content = MaterialTheme.colorScheme.onErrorContainer,
+            )
+        }
+
+        if (showBackgroundTaskPanel) {
+            SessionBackgroundTasksPanel(
+                state = state,
+                tasks = sessionBackgroundTasks,
+                onCollapse = { showBackgroundTaskPanel = false },
+                onKill = { sessionKillTarget = it },
             )
         }
 
@@ -230,6 +252,16 @@ fun ChatScreen(state: AppState, sessionId: String) {
             onDismiss = { showDeleteConfirm = false },
         )
     }
+    sessionKillTarget?.let { task ->
+        ConfirmDialog(
+            title = "结束后台任务",
+            text = "确定结束后台任务 ${task.id}（${task.description}）吗？\n会立即终止该任务及其全部子进程。",
+            confirmLabel = "结束任务",
+            destructive = true,
+            onConfirm = { state.killBackgroundTask(task.id) },
+            onDismiss = { sessionKillTarget = null },
+        )
+    }
     imageTarget?.let { target ->
         ImageViewerDialog(
             title = target.title,
@@ -263,6 +295,9 @@ private fun ChatHeader(
     contextUsage: ContextUsageSnapshot?,
     isActive: Boolean,
     isGeneratingTitle: Boolean,
+    sessionBackgroundTasks: List<BackgroundTaskInfo>,
+    showBackgroundTaskPanel: Boolean,
+    onToggleBackgroundTasks: () -> Unit,
     onEditSettings: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -317,6 +352,40 @@ private fun ChatHeader(
                 }
                 Spacer(Modifier.width(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val runningCount = sessionBackgroundTasks.count { it.status == BackgroundTaskStatus.RUNNING }
+                    val badgeText = when {
+                        runningCount > 0 -> runningCount.toString()
+                        sessionBackgroundTasks.isNotEmpty() -> sessionBackgroundTasks.size.toString()
+                        else -> null
+                    }
+                    IconButton(
+                        onClick = onToggleBackgroundTasks,
+                        modifier = Modifier.testTag("session-background-tasks-toggle"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.Build,
+                                contentDescription = if (showBackgroundTaskPanel) "收起本会话后台任务" else "查看本会话后台任务",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (badgeText != null) {
+                                Surface(
+                                    color = if (runningCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = if (runningCount > 0) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.align(Alignment.TopEnd).offset(x = 7.dp, y = (-5).dp),
+                                ) {
+                                    Text(
+                                        badgeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.sp,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     TextButton(onClick = onEditSettings, enabled = !session.archived) { Text("设置") }
                     TextButton(
                         onClick = { state.generateTitle(session.id) },

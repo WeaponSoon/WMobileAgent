@@ -10,6 +10,9 @@ import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import com.wmobile.agent.AppContainer
+import com.wmobile.agent.command.BackgroundTaskStatus
+import com.wmobile.agent.command.CommandTaskOutcome
+import com.wmobile.agent.command.CommandTaskSpec
 import com.wmobile.agent.domain.ApiProtocol
 import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.AttachmentKind
@@ -21,7 +24,6 @@ import com.wmobile.agent.domain.Session
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.domain.Workspace
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -89,6 +91,164 @@ class UiSmokeTest {
             onNodeWithText("取消").performClick()
             waitForIdle()
         } finally {
+            container.shutdownBlocking()
+        }
+    }
+
+    @Test(timeout = 90_000)
+    fun sessionBackgroundTaskPanelFiltersCurrentSessionAndShowsOutput() = runDesktopComposeUiTest(width = 1400, height = 1100) {
+        val wsDir = temp.newFolder("bg-workspace")
+        val container = AppContainer(temp.newFolder("data").toPath())
+        var runningId: String? = null
+        try {
+            runBlocking {
+                container.repository.ensureDefaults()
+                container.repository.saveProvider(
+                    ProviderConfig(
+                        id = "bg-provider",
+                        name = "BG Provider",
+                        protocol = ApiProtocol.OPENAI,
+                        baseUrl = "https://api.example.com/v1",
+                        modelsUrl = "https://api.example.com/v1/models",
+                        apiKey = "key",
+                    ),
+                )
+                container.repository.saveModel(
+                    ModelConfig(
+                        id = "bg-model",
+                        providerId = "bg-provider",
+                        remoteId = "bg-model-remote",
+                        displayName = "BG Model",
+                        contextWindow = 64000,
+                        maxOutputTokens = 4096,
+                    ),
+                )
+                container.repository.saveWorkspace(
+                    Workspace("bg-ws", "BG 工作区", wsDir.canonicalPath, createdAt = 100L),
+                )
+                container.repository.saveSession(
+                    Session(
+                        id = "bg-session",
+                        title = "后台任务测试会话",
+                        workspaceId = "bg-ws",
+                        modelId = "bg-model",
+                        compressionThreshold = 0.8f,
+                        createdAt = 100L,
+                        updatedAt = 200L,
+                    ),
+                )
+                container.repository.saveSession(
+                    Session(
+                        id = "other-session",
+                        title = "其他会话",
+                        workspaceId = "bg-ws",
+                        modelId = "bg-model",
+                        compressionThreshold = 0.8f,
+                        createdAt = 100L,
+                        updatedAt = 200L,
+                    ),
+                )
+            }
+            // 避免后台任务完成通知触发示例供应商请求
+            container.commandTaskManager.onBackgroundTaskFinished = null
+            val sessionSpec = { sessionId: String, description: String, script: String ->
+                CommandTaskSpec(
+                    sessionId = sessionId,
+                    toolName = "execute_command",
+                    description = description,
+                    executable = File("/bin/sh"),
+                    args = listOf("-c", script),
+                    environment = emptyMap(),
+                    workingDir = wsDir,
+                    timeoutMs = 20_000,
+                    outputLimitBytes = 100_000,
+                )
+            }
+            val taskId = runBlocking {
+                val outcome = container.commandTaskManager.startBackground(
+                    sessionSpec("bg-session", "bg-session-output", "echo session-bg-output"),
+                )
+                (outcome as CommandTaskOutcome.Backgrounded).task.id
+            }
+            val otherTaskId = runBlocking {
+                val outcome = container.commandTaskManager.startBackground(
+                    sessionSpec("other-session", "bg-other-output", "echo other-output"),
+                )
+                (outcome as CommandTaskOutcome.Backgrounded).task.id
+            }
+            val state = AppState(container)
+            setContent { AgentDesktopApp(state) }
+            waitUntil("initial data loaded", 8_000) {
+                state.sessions.value.count { it.id == "bg-session" || it.id == "other-session" } == 2 &&
+                    state.workspaces.value.any { it.id == "bg-ws" } &&
+                    state.models.value.any { it.id == "bg-model" }
+            }
+            waitUntil("background task completed", 10_000) {
+                container.commandTaskManager.getTaskInfo(taskId)?.status == BackgroundTaskStatus.COMPLETED &&
+                    container.commandTaskManager.getTaskInfo(otherTaskId)?.status == BackgroundTaskStatus.COMPLETED
+            }
+            waitForIdle()
+            onAllNodesWithText("后台任务测试会话").onFirst().performClick()
+            waitUntil("session opened", 8_000) {
+                state.selectedSessionId.value == "bg-session"
+            }
+            waitForIdle()
+            // 会话标题栏存在本会话后台任务入口，默认收起
+            onNodeWithTag("session-background-tasks-toggle").assertIsDisplayed()
+            onNodeWithTag("session-background-tasks-panel").assertDoesNotExist()
+
+            onNodeWithTag("session-background-tasks-toggle").performClick()
+            waitForIdle()
+            onNodeWithTag("session-background-tasks-panel").assertIsDisplayed()
+            onNodeWithText("本会话后台任务（运行中 0 · 共 1）").assertIsDisplayed()
+            onAllNodesWithText("execute_command · bg-session-output").onFirst().assertIsDisplayed()
+            assertTrue(
+                "不应显示其他会话的后台任务",
+                onAllNodesWithText("bg-other-output").fetchSemanticsNodes().isEmpty(),
+            )
+
+            // 展开查看输出（已结束任务只加载一次）
+            onNodeWithTag("session-bg-task-toggle-$taskId").performClick()
+            waitUntil("task output visible", 8_000) {
+                onAllNodesWithText("session-bg-output", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            onAllNodesWithText("session-bg-output", substring = true).onFirst().assertIsDisplayed()
+            onNodeWithTag("session-bg-task-kill-$taskId").assertDoesNotExist()
+            onNodeWithText("收起输出").assertIsDisplayed()
+
+            // 收起面板
+            onNodeWithTag("session-background-tasks-collapse").performClick()
+            waitForIdle()
+            onNodeWithTag("session-background-tasks-panel").assertDoesNotExist()
+
+            // 运行中任务显示结束按钮并弹出确认框
+            runningId = runBlocking {
+                val outcome = container.commandTaskManager.startBackground(
+                    sessionSpec("bg-session", "bg-running-output", "sleep 30"),
+                )
+                (outcome as CommandTaskOutcome.Backgrounded).task.id
+            }
+            waitUntil("running task registered", 8_000) {
+                container.commandTaskManager.getTaskInfo(runningId!!)?.status == BackgroundTaskStatus.RUNNING &&
+                    state.backgroundTasks.value.any { it.id == runningId }
+            }
+            waitForIdle()
+            assertEquals(1, state.backgroundTasks.value.count { it.sessionId == "bg-session" && it.status == BackgroundTaskStatus.RUNNING })
+            onNodeWithTag("session-background-tasks-toggle").performClick()
+            waitForIdle()
+            onNodeWithText("本会话后台任务（运行中 1 · 共 2）").assertIsDisplayed()
+            onNodeWithTag("session-bg-task-kill-$runningId").assertIsDisplayed()
+            onNodeWithTag("session-bg-task-kill-$runningId").performClick()
+            waitForIdle()
+            onNodeWithText("结束后台任务").assertIsDisplayed()
+            onNodeWithText("确定结束后台任务 $runningId（bg-running-output）吗？\n会立即终止该任务及其全部子进程。").assertIsDisplayed()
+            onNodeWithText("取消").performClick()
+            waitForIdle()
+            onNodeWithTag("session-background-tasks-panel").assertIsDisplayed()
+        } finally {
+            runCatching {
+                runBlocking { container.commandTaskManager.killTask(runningId ?: "") }
+            }
             container.shutdownBlocking()
         }
     }

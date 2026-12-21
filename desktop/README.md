@@ -88,7 +88,7 @@ browser-debug-profile/     H5 调试 Chromium 持久 Profile
   - 支持 `cwd`（相对工作区或任意本机绝对路径）、`stdin`、`timeoutSeconds`（1～1800，默认 120）、`onTimeout=terminate|background`、`background=true`。
   - 前台返回退出码、耗时、stdout/stderr（超长截断）；非零退出码标记为工具错误。
   - 超时/取消/后台终止时清理整个进程树；输出超过 4 MB 上限自动终止。
-  - 后台任务支持 `background_task_wait` / `background_task_output` / `background_task_kill`，完成后自动向会话插入用户消息通知并重新触发 AI 回合，同时可发 macOS 系统通知。
+  - 后台任务支持 `background_task_wait` / `background_task_output` / `background_task_kill`，完成后自动向会话插入用户消息通知并重新触发 AI 回合，同时可发 macOS 系统通知；会话标题栏可展开“本会话后台任务”面板（仅显示当前会话任务，支持实时输出、确认后结束任务），侧边栏“后台任务”页可查看全局任务。
 - 不再存在 `python_exec` 与 `git` 工具；旧版 Git 凭据管理页面也不再需要——Git 鉴权交给系统 Git 自身（HTTPS 使用 credential helper / macOS 钥匙串，SSH 使用系统密钥与 ssh-agent）。命令以非交互方式运行（`GIT_TERMINAL_PROMPT=0`）。
 
 ### 2. 工作区无私有/公共限制
@@ -133,7 +133,7 @@ browser-debug-profile/     H5 调试 Chromium 持久 Profile
 
 ### 4. 桌面端增强功能
 
-- **界面**：侧边栏会话列表 + 搜索筛选；会话总览卡片；聊天页（Markdown 标题/列表/表格/代码块/链接、思考过程折叠、工具调用卡片、工具结果折叠与复制、token/缓存命中统计、上下文用量进度条）；工作区/文件浏览器；H5 调试；后台任务双栏实时输出（0.5s 刷新）；设置分页（模型与供应商 / 网页与浏览器 / 工具与通用 / 数据与备份 / 关于）。
+- **界面**：侧边栏会话列表 + 搜索筛选；会话总览卡片；聊天页（Markdown 标题/列表/表格/代码块/链接、思考过程折叠、工具调用卡片、工具结果折叠与复制、token/缓存命中统计、上下文用量进度条、本会话后台任务折叠面板与角标）；工作区/文件浏览器；H5 调试；全局后台任务双栏实时输出（0.5s 刷新）；设置分页（模型与供应商 / 网页与浏览器 / 工具与通用 / 数据与备份 / 关于）。
 - **系统集成**：macOS 菜单栏（文件 / 视图 / 帮助，⌘N 新建会话、⌘, 设置、⌘Q 退出）；关闭窗口默认隐藏到菜单栏托盘并继续运行 AI 会话/后台任务（可切换为退出）；点击程序坞图标、托盘菜单“显示主窗口”、托盘图标或重新打开应用都会恢复主窗口；后台任务完成 macOS 通知；原生文件/目录选择器与保存对话框。
 - **编辑器与附件**：图片附件缩略图与全屏查看；文本附件内联导入（≤5 MB）；其他文件记录路径；系统剪贴板图片一键粘贴；聊天输入框 ⌘↵ 发送；文本编辑器等宽显示、⌘S 保存与未保存关闭确认。
 - **模型供应商**：OpenAI 兼容 / Anthropic 协议；内置 DeepSeek、OpenCode Go、OpenCode Zen 模板；自定义 Base URL/Models URL/API Key/Headers/User-Agent；允许局域网 HTTP 明文开关（带端点校验）；获取模型列表并批量保存；手动添加/编辑模型（上下文窗口、输出上限、思考档位、图片/音频/视频能力）；默认模型；DeepSeek/OpenCode 额度查询；模型列表与供应商解密错误提示。

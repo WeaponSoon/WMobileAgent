@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,10 +23,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -36,12 +41,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.wmobile.agent.command.BackgroundTaskInfo
 import com.wmobile.agent.command.BackgroundTaskOutput
 import com.wmobile.agent.command.BackgroundTaskStatus
+import com.wmobile.agent.tools.formatBackgroundTaskOutput
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -208,6 +216,207 @@ fun BackgroundTasksScreen(state: AppState) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 会话内可折叠的本会话后台任务面板（与 Android 版一致）：
+ * 只展示当前会话的后台任务，支持展开实时输出和结束运行中的任务。
+ */
+@Composable
+internal fun SessionBackgroundTasksPanel(
+    state: AppState,
+    tasks: List<BackgroundTaskInfo>,
+    onCollapse: () -> Unit,
+    onKill: (BackgroundTaskInfo) -> Unit,
+) {
+    val runningCount = tasks.count { it.status == BackgroundTaskStatus.RUNNING }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth().testTag("session-background-tasks-panel"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "本会话后台任务（运行中 $runningCount · 共 ${tasks.size}）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onCollapse,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.testTag("session-background-tasks-collapse"),
+                ) {
+                    Text("收起")
+                }
+            }
+            if (tasks.isEmpty()) {
+                Text(
+                    "本会话暂无后台任务",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            } else {
+                tasks.forEach { task ->
+                    key(task.id) {
+                        SessionBackgroundTaskCard(
+                            state = state,
+                            task = task,
+                            onKill = { onKill(task) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+@Composable
+private fun SessionBackgroundTaskCard(
+    state: AppState,
+    task: BackgroundTaskInfo,
+    onKill: () -> Unit,
+) {
+    var expanded by remember(task.id) { mutableStateOf(false) }
+    var outputText by remember(task.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(task.id, task.status, expanded) {
+        if (!expanded) return@LaunchedEffect
+        while (true) {
+            val output = state.container.commandTaskManager.getTaskOutput(task.id, 50_000)
+            outputText = if (output == null) {
+                "任务不存在"
+            } else {
+                formatBackgroundTaskOutput(output.info, output.output, output.truncated, output.totalChars)
+            }
+            if (task.status != BackgroundTaskStatus.RUNNING) break
+            delay(1000)
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().testTag("session-bg-task-${task.id}"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Default.Build,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(6.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "${task.toolName} · ${task.description}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        task.id,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                TaskStatusPill(task.status)
+            }
+            Text(
+                buildString {
+                    append("开始：${formatTaskTime(task.startedAt)}")
+                    val elapsed = ((task.finishedAt ?: System.currentTimeMillis()) - task.startedAt).coerceAtLeast(0)
+                    append(" · 耗时：${formatDuration(elapsed)}")
+                    task.exitCode?.let { append(" · 退出码：$it") }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (task.outputLimitExceeded) {
+                Text(
+                    "输出超过上限，进程已终止",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.testTag("session-bg-task-toggle-${task.id}"),
+                ) {
+                    Icon(
+                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (expanded) "收起输出" else "查看输出")
+                }
+                Spacer(Modifier.weight(1f))
+                if (task.status == BackgroundTaskStatus.RUNNING) {
+                    OutlinedButton(
+                        onClick = onKill,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("session-bg-task-kill-${task.id}"),
+                    ) {
+                        Text("结束任务", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+            if (expanded) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    val scroll = rememberScrollState()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(scroll)
+                            .padding(10.dp),
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                outputText ?: "加载中…",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
                         }
                     }
                 }
