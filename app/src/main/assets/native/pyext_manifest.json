@@ -1,4 +1,5 @@
 {
+  "lib/ossl-modules/legacy.so": "libnative_pyext_109_legacy_so.so",
   "lib/python3.14/lib-dynload/_asyncio.cpython-314-aarch64-linux-android.so": "libnative_pyext_000_asyncio_cpython_314_aarch64_linux_android_so.so",
   "lib/python3.14/lib-dynload/_bisect.cpython-314-aarch64-linux-android.so": "libnative_pyext_001_bisect_cpython_314_aarch64_linux_android_so.so",
   "lib/python3.14/lib-dynload/_blake2.cpython-314-aarch64-linux-android.so": "libnative_pyext_002_blake2_cpython_314_aarch64_linux_android_so.so",
@@ -82,6 +83,9 @@
   "lib/python3.14/site-packages/PIL/_imagingmorph.cpython-314-aarch64-linux-android.so": "libnative_pyext_080_imagingmorph_cpython_314_aarch64_linux_android_so.so",
   "lib/python3.14/site-packages/PIL/_imagingtk.cpython-314-aarch64-linux-android.so": "libnative_pyext_081_imagingtk_cpython_314_aarch64_linux_android_so.so",
   "lib/python3.14/site-packages/PIL/_webp.cpython-314-aarch64-linux-android.so": "libnative_pyext_082_webp_cpython_314_aarch64_linux_android_so.so",
+  "lib/python3.14/site-packages/_cffi_backend.cpython-314-aarch64-linux-android.so": "libnative_pyext_110_cffi_backend_cpython_314_aarch64_linux_android_so.so",
+  "lib/python3.14/site-packages/bcrypt/_bcrypt.cpython-314-aarch64-linux-android.so": "libnative_pyext_111_bcrypt_cpython_314_aarch64_linux_android_so.so",
+  "lib/python3.14/site-packages/cryptography/hazmat/bindings/_rust.abi3.so": "libnative_pyext_112_rust_abi3_so.so",
   "lib/python3.14/site-packages/lxml/_elementpath.cpython-314-aarch64-linux-android.so": "libnative_pyext_083_elementpath_cpython_314_aarch64_linux_android_so.so",
   "lib/python3.14/site-packages/lxml/builder.cpython-314-aarch64-linux-android.so": "libnative_pyext_084_builder_cpython_314_aarch64_linux_android_so.so",
   "lib/python3.14/site-packages/lxml/etree.cpython-314-aarch64-linux-android.so": "libnative_pyext_085_etree_cpython_314_aarch64_linux_android_so.so",
@@ -89,6 +93,7 @@
   "lib/python3.14/site-packages/lxml/html/diff.cpython-314-aarch64-linux-android.so": "libnative_pyext_087_diff_cpython_314_aarch64_linux_android_so.so",
   "lib/python3.14/site-packages/lxml/objectify.cpython-314-aarch64-linux-android.so": "libnative_pyext_088_objectify_cpython_314_aarch64_linux_android_so.so",
   "lib/python3.14/site-packages/lxml/sax.cpython-314-aarch64-linux-android.so": "libnative_pyext_089_sax_cpython_314_aarch64_linux_android_so.so",
+  "lib/python3.14/site-packages/nacl/_sodium.abi3.so": "libnative_pyext_113_sodium_abi3_so.so",
   "lib/python3.14/site-packages/numpy/_core/_multiarray_tests.cpython-314-aarch64-linux-android.so": "libnative_pyext_090_multiarray_tests_cpython_314_aarch64_linux_android_so.so",
   "lib/python3.14/site-packages/numpy/_core/_multiarray_umath.cpython-314-aarch64-linux-android.so": "libnative_pyext_091_multiarray_umath_cpython_314_aarch64_linux_android_so.so",
   "lib/python3.14/site-packages/numpy/_core/_operand_flag_tests.cpython-314-aarch64-linux-android.so": "libnative_pyext_092_operand_flag_tests_cpython_314_aarch64_linux_android_so.so",

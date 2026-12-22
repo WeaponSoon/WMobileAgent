@@ -50,10 +50,24 @@ available from those upstream projects. Notable licenses/components:
   - imageio-ffmpeg 0.8.2: BSD-2-Clause (uses the bundled FFmpeg executable)
   - Pillow 13.0.0: HPND / PIL Software License
   - lxml 6.2.1: BSD-3-Clause
+  - cryptography 51.0.1: Apache-2.0 OR BSD-3-Clause (uses bundled OpenSSL)
+  - cffi 2.0.0: MIT (built against bundled libffi; runtime helper for cryptography/PyNaCl)
+  - pycparser 2.23: BSD-3-Clause (cffi dependency)
+  - bcrypt 5.1.0: Apache-2.0
+  - PyNaCl 1.6.2: Apache-2.0 (bundled libsodium: ISC)
   - python-docx, docxtpl, docxcompose, mammoth, openpyxl, xlsxwriter, xlrd,
     xlwt, python-pptx, odfpy, pypdf, reportlab, markdown and their
     dependencies: licenses are included in each package's dist-info directory
     inside assets/native/python_runtime.zip.
+  - Network packages: requests 2.34.2 (Apache-2.0), urllib3 2.8.1 (MIT),
+    certifi 2026.11.20 (MPL-2.0), idna 3.22 (BSD-3-Clause),
+    charset-normalizer 3.5.3 (MIT), PySocks 1.7.1 (BSD), httpx 0.29.0 /
+    httpcore 1.0.9 / websockets 17.4 (BSD-3-Clause), websocket-client 1.9.2
+    (Apache-2.0), h11 / anyio / sniffio / h2 / hpack / hyperframe (MIT or
+    Apache-2.0/MIT), paramiko 5.1.0 (LGPL-2.1), asyncssh 2.25.0
+    (EPL-2.0 or GPL-2.0-or-later), scp 0.16.2 (LGPL-2.1-or-later),
+    invoke 3.0.3 (BSD-2-Clause). Their license files are included in each
+    package's dist-info directory inside assets/native/python_runtime.zip.
   - Git 2.56.1 and its bundled libraries (libcurl, OpenSSL, zlib, libexpat,
     libpcre2, etc.): GPL-2.0 / LGPL / MIT / BSD / OpenSSL licenses as declared
     by the upstream Termux packages.

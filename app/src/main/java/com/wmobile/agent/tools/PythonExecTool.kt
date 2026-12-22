@@ -41,7 +41,12 @@ class PythonExecTool(
             "另有内置 video_tools 模块（import video_tools）：probe() 读取元数据，extract_frames() 抽帧，grid_images() 拼图，" +
             "contact_sheet() 生成带时间戳的网格拼图，images_to_video()/compose_frames_to_video() 将图片序列合成视频，trim() 裁剪，concat() 拼接。" +
             "要让 AI 理解视频，推荐先用 video_tools.contact_sheet(video, 'sheet.jpg', count=12, cols=4) 生成拼图，" +
-            "再用 read_image 查看；需要单帧细节时用 extract_frames() 抽帧后 read_image 查看。",
+            "再用 read_image 查看；需要单帧细节时用 extract_frames() 抽帧后 read_image 查看。" +
+            "网络能力：内置标准库 socket（_socket）、ssl、select、asyncio、urllib、http.client、http.server、smtplib、ftplib 等，" +
+            "以及 requests、urllib3、httpx（含 h2 HTTP/2 支持）、websockets、websocket-client、PySocks、paramiko、asyncssh、scp、invoke、cryptography、cffi、bcrypt、PyNaCl 等第三方库，" +
+            "可用于 HTTP/HTTPS、WebSocket、TCP/UDP、SSH/SFTP/SCP 等网络操作；" +
+            "HTTPS 默认使用内置 CA 根证书（SSL_CERT_FILE / REQUESTS_CA_BUNDLE 已配置）；" +
+            "SSH 库默认校验主机密钥，连接新主机前请准备 known_hosts 或显式设置主机密钥策略。",
         parameters = objectSchema(
             properties = mapOf(
                 "script" to stringSchema("要执行的 Python 3 脚本源码"),

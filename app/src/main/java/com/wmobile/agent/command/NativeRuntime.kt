@@ -218,6 +218,7 @@ class NativeRuntime private constructor(context: Context) {
             "SSL_CERT_FILE" to cacertFile.absolutePath,
             "REQUESTS_CA_BUNDLE" to cacertFile.absolutePath,
             "CURL_CA_BUNDLE" to cacertFile.absolutePath,
+            "OPENSSL_MODULES" to File(pythonRootDir, "lib/ossl-modules").absolutePath,
         )
     }
 
@@ -312,7 +313,7 @@ class NativeRuntime private constructor(context: Context) {
         private const val ROOT_DIR_NAME = "native-runtime"
         private const val ASSET_DIR = "native"
         const val GIT_ASKPASS_PREFIX = "git-askpass-"
-        private const val RUNTIME_VERSION = "native-runtime-2026-12-21.5"
+        private const val RUNTIME_VERSION = "native-runtime-2026-12-23.3"
 
         @Volatile
         private var instance: NativeRuntime? = null
