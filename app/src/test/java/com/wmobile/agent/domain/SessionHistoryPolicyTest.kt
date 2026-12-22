@@ -278,6 +278,49 @@ class SessionHistoryPolicyTest {
     }
 
     @Test
+    fun toolAttachmentReminderUserMessageIsNotBranchBoundary() {
+        val messages = listOf(
+            message(1, MessageRole.USER, "看看这张图"),
+            Message(
+                id = 2,
+                sessionId = "session-1",
+                role = MessageRole.ASSISTANT,
+                content = "",
+                toolCalls = listOf(ToolCall(id = "call_img", name = "read_image", argumentsJson = "{}")),
+                status = MessageStatus.COMPLETE,
+            ),
+            message(3, MessageRole.TOOL, "图片已读取").copy(
+                toolCallId = "call_img",
+                toolName = "read_image",
+            ),
+            Message(
+                id = 4,
+                sessionId = "session-1",
+                role = MessageRole.USER,
+                content = "<system-reminder>\n以下图片由对应工具调用读取，已作为附件附在本消息中：\n- callId: call_img\n</system-reminder>",
+                status = MessageStatus.COMPLETE,
+            ),
+            message(5, MessageRole.ASSISTANT, "图片里是一只猫"),
+            message(6, MessageRole.USER, "继续"),
+            message(7, MessageRole.ASSISTANT, "好的"),
+        )
+
+        // 图片提醒伪用户消息不是分支点，也不能作为普通用户消息编辑
+        assertFalse(SessionHistoryPolicy.isEditableUserMessage(messages[3]))
+        assertFalse(SessionHistoryPolicy.canBranchFrom(messages[3]))
+        // 工具调用步骤同样不是分支点
+        assertFalse(SessionHistoryPolicy.canBranchFrom(messages[1]))
+        // 图片提醒后的最终助手回复才是本轮分支点，其前缀包含工具调用、工具结果和图片提醒
+        assertTrue(SessionHistoryPolicy.canBranchFrom(messages[4]))
+        assertEquals(
+            listOf(1L, 2L, 3L, 4L, 5L),
+            SessionHistoryPolicy.branchPrefix(messages, 5)?.map { it.id },
+        )
+        // 下一轮最终助手回复同样是分支点
+        assertTrue(SessionHistoryPolicy.canBranchFrom(messages[6]))
+    }
+
+    @Test
     fun branchTitleFormatsSourceTitle() {
         assertEquals("我的会话（分支）", SessionHistoryPolicy.branchTitle("我的会话"))
         assertEquals("我的会话（分支）", SessionHistoryPolicy.branchTitle("  我的会话  "))
