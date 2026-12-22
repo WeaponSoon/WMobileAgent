@@ -27,4 +27,6 @@ interface AgentRepository {
 
     suspend fun appendMessage(message: Message): Long
     suspend fun updateMessage(message: Message)
+    suspend fun deleteMessagesFromAndSaveSession(session: Session, fromMessageId: Long)
+    suspend fun saveBranchSessionWithMessages(session: Session, messages: List<Message>): Session
 }

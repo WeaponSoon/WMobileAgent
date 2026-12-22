@@ -24,6 +24,7 @@ interface SessionManager {
     val titleGenerationSessionIds: StateFlow<Set<String>>
     val titleGenerationEvents: SharedFlow<TitleGenerationEvent>
     fun sendMessage(sessionId: String, draft: UserMessageDraft): Job
+    fun editUserMessageAndRegenerate(sessionId: String, messageId: Long, content: String): Job
     fun compress(sessionId: String): Job
     fun generateTitle(sessionId: String): Job
     suspend fun getContextUsage(sessionId: String): ContextUsageSnapshot?

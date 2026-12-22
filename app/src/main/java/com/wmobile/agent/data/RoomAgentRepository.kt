@@ -1,7 +1,9 @@
 package com.wmobile.agent.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.wmobile.agent.domain.AgentRepository
+import com.wmobile.agent.domain.SessionHistoryPolicy
 import com.wmobile.agent.domain.ApiProtocol
 import com.wmobile.agent.domain.Attachment
 import com.wmobile.agent.domain.Message
@@ -104,6 +106,47 @@ class RoomAgentRepository(
 
     override suspend fun updateMessage(message: Message) {
         messageDao.update(message.toEntity())
+    }
+
+    override suspend fun deleteMessagesFromAndSaveSession(session: Session, fromMessageId: Long) {
+        database.withTransaction {
+            messageDao.deleteFrom(session.id, fromMessageId)
+            sessionDao.upsert(session.toEntity())
+        }
+    }
+
+    override suspend fun saveBranchSessionWithMessages(
+        session: Session,
+        messages: List<Message>,
+    ): Session {
+        return database.withTransaction {
+            sessionDao.upsert(session.copy(contextStartMessageId = null).toEntity())
+            val insertedIds = ArrayList<Long>(messages.size)
+            messages.forEach { message ->
+                val status = if (message.status == MessageStatus.STREAMING) {
+                    MessageStatus.COMPLETE
+                } else {
+                    message.status
+                }
+                val insertedId = messageDao.insert(
+                    message.copy(
+                        id = 0,
+                        sessionId = session.id,
+                        status = status,
+                    ).toEntity(),
+                )
+                insertedIds.add(insertedId)
+            }
+            val summaryIndex = SessionHistoryPolicy.latestSummaryIndex(messages)
+            val contextStartMessageId = if (summaryIndex != null && summaryIndex in insertedIds.indices) {
+                insertedIds[summaryIndex]
+            } else {
+                null
+            }
+            val saved = session.copy(contextStartMessageId = contextStartMessageId)
+            sessionDao.upsert(saved.toEntity())
+            saved
+        }
     }
 
     private fun decryptApiKey(row: ProviderEntity): String {

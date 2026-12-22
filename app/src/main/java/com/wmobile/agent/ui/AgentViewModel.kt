@@ -26,6 +26,7 @@ import com.wmobile.agent.domain.ProviderQuotaKind
 import com.wmobile.agent.domain.ProviderQuotaResult
 import com.wmobile.agent.domain.ProviderTemplates
 import com.wmobile.agent.domain.Session
+import com.wmobile.agent.domain.SessionHistoryPolicy
 import com.wmobile.agent.domain.ToolStepLimit
 import com.wmobile.agent.domain.UserMessageDraft
 import com.wmobile.agent.domain.Workspace
@@ -920,6 +921,84 @@ class AgentViewModel(
             runCatching { sessionManager.compress(sessionId) }
                 .onSuccess { toast("正在压缩会话上下文") }
                 .onFailure { toast("压缩上下文失败：${it.message ?: "未知错误"}") }
+        }
+    }
+
+    fun branchSessionFromMessage(message: Message) {
+        viewModelScope.launch {
+            try {
+                if (message.sessionId in sessionManager.activeSessionIds.value) {
+                    toast("会话正在运行，请先停止后再创建分支")
+                    return@launch
+                }
+                val source = repository.getSession(message.sessionId)
+                    ?: throw IllegalStateException("会话不存在")
+                if (source.archived) {
+                    toast("已归档，仅供查看")
+                    return@launch
+                }
+                if (!SessionHistoryPolicy.canBranchFrom(message)) {
+                    throw IllegalArgumentException("只能从普通用户消息或助手消息创建分支")
+                }
+                val all = repository.getMessages(source.id)
+                val prefix = SessionHistoryPolicy.branchPrefix(all, message.id)
+                    ?: throw IllegalArgumentException("要分支的消息不存在")
+                val resetHashes = SessionHistoryPolicy.shouldResetInstructionHashesForBranch(all, message.id)
+                val now = System.currentTimeMillis()
+                val branch = Session(
+                    id = UUID.randomUUID().toString(),
+                    title = SessionHistoryPolicy.branchTitle(source.title),
+                    workspaceId = source.workspaceId,
+                    modelId = source.modelId,
+                    reasoningLevel = source.reasoningLevel,
+                    compressionThreshold = source.compressionThreshold,
+                    contextStartMessageId = null,
+                    instructionHashesJson = if (resetHashes) "{}" else source.instructionHashesJson,
+                    archived = false,
+                    autoGenerateTitle = false,
+                    autoTitleUsed = true,
+                    titleCustomized = true,
+                    titleLocked = true,
+                    createdAt = now,
+                    updatedAt = now,
+                )
+                val saved = repository.saveBranchSessionWithMessages(branch, prefix)
+                selectSession(saved.id)
+                toast("已创建分支会话")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                toast("创建分支失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun editUserMessageAndRegenerate(message: Message, content: String) {
+        viewModelScope.launch {
+            try {
+                if (message.sessionId in sessionManager.activeSessionIds.value) {
+                    toast("会话正在运行，请先停止后再修改")
+                    return@launch
+                }
+                val session = repository.getSession(message.sessionId)
+                    ?: throw IllegalStateException("会话不存在")
+                if (session.archived) {
+                    toast("已归档，仅供查看")
+                    return@launch
+                }
+                if (!SessionHistoryPolicy.isEditableUserMessage(message)) {
+                    throw IllegalArgumentException("只能修改普通用户消息")
+                }
+                val trimmed = content.trim()
+                if (trimmed.isEmpty() && message.attachments.isEmpty()) {
+                    toast("消息内容不能为空")
+                    return@launch
+                }
+                sessionManager.editUserMessageAndRegenerate(message.sessionId, message.id, trimmed)
+                toast("正在修改消息并重新生成回复")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                toast("修改消息失败：${t.message ?: "未知错误"}")
+            }
         }
     }
 

@@ -95,6 +95,7 @@ import com.wmobile.agent.domain.Message
 import com.wmobile.agent.domain.MessageRole
 import com.wmobile.agent.domain.MessageStatus
 import com.wmobile.agent.domain.ProviderConfig
+import com.wmobile.agent.domain.SessionHistoryPolicy
 import com.wmobile.agent.domain.TokenUsage
 import com.wmobile.agent.command.BackgroundTaskInfo
 import com.wmobile.agent.command.BackgroundTaskStatus
@@ -159,6 +160,7 @@ fun ChatScreen(
     var showBackgroundTaskPanel by rememberSaveable(sessionId) { mutableStateOf(false) }
     var sessionKillTarget by remember { mutableStateOf<BackgroundTaskInfo?>(null) }
     var showEditDialog by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var editMessageTarget by remember(sessionId) { mutableStateOf<Message?>(null) }
 
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -445,6 +447,10 @@ fun ChatScreen(
             messages = messages,
             sessionId = sessionId,
             modifier = Modifier.weight(1f),
+            actionsVisible = !isArchived,
+            actionsEnabled = !isActive && !isArchived,
+            onEditMessage = { editMessageTarget = it },
+            onBranchMessage = { viewModel.branchSessionFromMessage(it) },
         )
 
         HorizontalDivider()
@@ -582,6 +588,21 @@ fun ChatScreen(
         )
     }
 
+    val editTarget = editMessageTarget
+    if (editTarget != null && !isArchived) {
+        EditMessageDialog(
+            message = editTarget,
+            messages = messages,
+            sessionContextStartId = session.contextStartMessageId,
+            enabled = !isActive && !isArchived,
+            onDismiss = { editMessageTarget = null },
+            onConfirm = { text ->
+                editMessageTarget = null
+                viewModel.editUserMessageAndRegenerate(editTarget, text)
+            },
+        )
+    }
+
     val pendingText = pendingTextImport
     if (pendingText != null && !isArchived) {
         AlertDialog(
@@ -642,6 +663,10 @@ private fun MessageList(
     messages: List<Message>,
     sessionId: String,
     modifier: Modifier = Modifier,
+    actionsVisible: Boolean = true,
+    actionsEnabled: Boolean = true,
+    onEditMessage: (Message) -> Unit = {},
+    onBranchMessage: (Message) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     var followBottom by remember(sessionId) { mutableStateOf(true) }
@@ -738,6 +763,10 @@ private fun MessageList(
                     onImageClick = { attachmentIndex ->
                         previewSelection = ImagePreviewKey(messageKey(message), attachmentIndex)
                     },
+                    showActions = actionsVisible,
+                    actionsEnabled = actionsEnabled,
+                    onEdit = { onEditMessage(message) },
+                    onBranch = { onBranchMessage(message) },
                 )
             }
         }
@@ -761,10 +790,114 @@ internal fun messageKey(message: Message): String {
 }
 
 @Composable
-private fun MessageBubble(message: Message, onImageClick: (Int) -> Unit) {
+private fun EditMessageDialog(
+    message: Message,
+    messages: List<Message>,
+    sessionContextStartId: Long?,
+    enabled: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var text by remember(message.id) { mutableStateOf(message.content) }
+    val laterMessages = remember(messages, message.id) {
+        messages.filter { it.id > message.id }
+    }
+    val removesCurrentSummary = sessionContextStartId != null &&
+        laterMessages.any { it.id == sessionContextStartId }
+    val removesAnySummary = laterMessages.any { it.role == MessageRole.SUMMARY }
+    val attachmentCount = message.attachments.size
+    val canConfirm = enabled && (text.isNotBlank() || attachmentCount > 0)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("修改消息") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = enabled,
+                    placeholder = { Text("输入消息内容…") },
+                    minLines = 3,
+                    maxLines = 8,
+                )
+                val warning = if (laterMessages.isEmpty()) {
+                    "保存后将重新生成回复。"
+                } else {
+                    "保存后将删除此消息之后的 ${laterMessages.size} 条消息并重新生成回复。"
+                }
+                Text(
+                    text = warning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (removesCurrentSummary) {
+                    Text(
+                        text = "当前压缩摘要位于此消息之后，修改后会一并移除，新的上下文起点会自动回退到更早的摘要或完整历史。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else if (removesAnySummary) {
+                    Text(
+                        text = "后续消息中的上下文摘要也会被移除。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (attachmentCount > 0) {
+                    Text(
+                        text = "原消息的 $attachmentCount 个附件会保留。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(text) },
+                enabled = canConfirm,
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                Text("修改并重新生成")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                Text("取消")
+            }
+        },
+    )
+}
+
+@Composable
+private fun MessageBubble(
+    message: Message,
+    onImageClick: (Int) -> Unit,
+    showActions: Boolean,
+    actionsEnabled: Boolean,
+    onEdit: () -> Unit,
+    onBranch: () -> Unit,
+) {
     when (message.role) {
-        MessageRole.USER -> UserBubble(message, onImageClick)
-        MessageRole.ASSISTANT -> AssistantBubble(message, onImageClick)
+        MessageRole.USER -> UserBubble(
+            message = message,
+            onImageClick = onImageClick,
+            showActions = showActions,
+            actionsEnabled = actionsEnabled,
+            onEdit = onEdit,
+            onBranch = onBranch,
+        )
+        MessageRole.ASSISTANT -> AssistantBubble(
+            message = message,
+            onImageClick = onImageClick,
+            showActions = showActions,
+            actionsEnabled = actionsEnabled,
+            onBranch = onBranch,
+        )
         MessageRole.TOOL -> ToolResultBubble(message, onImageClick)
         MessageRole.SYSTEM -> SystemBubble(message, onImageClick)
         MessageRole.SUMMARY -> SummaryBubble(message, onImageClick)
@@ -773,10 +906,19 @@ private fun MessageBubble(message: Message, onImageClick: (Int) -> Unit) {
 }
 
 @Composable
-private fun UserBubble(message: Message, onImageClick: (Int) -> Unit) {
-    Row(
+private fun UserBubble(
+    message: Message,
+    onImageClick: (Int) -> Unit,
+    showActions: Boolean,
+    actionsEnabled: Boolean,
+    onEdit: () -> Unit,
+    onBranch: () -> Unit,
+) {
+    val canEdit = SessionHistoryPolicy.isEditableUserMessage(message)
+    val canBranch = SessionHistoryPolicy.canBranchFrom(message)
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
+        horizontalAlignment = Alignment.End,
     ) {
         Surface(
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
@@ -803,111 +945,179 @@ private fun UserBubble(message: Message, onImageClick: (Int) -> Unit) {
                 }
             }
         }
+        if (showActions && (canEdit || canBranch)) {
+            Row(
+                modifier = Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (canEdit) {
+                    MessageActionButton(
+                        label = "修改",
+                        enabled = actionsEnabled,
+                        onClick = onEdit,
+                    )
+                }
+                if (canBranch) {
+                    MessageActionButton(
+                        label = "分支",
+                        enabled = actionsEnabled,
+                        onClick = onBranch,
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun AssistantBubble(message: Message, onImageClick: (Int) -> Unit) {
-    val stateKey = if (message.id != 0L) message.id else message.createdAt
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Start,
+private fun MessageActionButton(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val contentColor = if (enabled) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+    }
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = contentColor,
+        modifier = Modifier.clickable(enabled = enabled, onClick = onClick),
     ) {
-        Surface(
-            shape = RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-            modifier = Modifier.widthIn(max = 380.dp),
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (message.reasoning.isNotBlank()) {
-                    ExpandableReasoning(
-                        stateKey = stateKey,
-                        reasoning = message.reasoning,
-                        streaming = message.status == MessageStatus.STREAMING,
-                    )
-                }
-                if (message.attachments.isNotEmpty()) {
-                    AttachmentGallery(
-                        attachments = message.attachments,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        onImageClick = onImageClick,
-                    )
-                }
-                if (message.content.isNotBlank()) {
-                    MarkdownText(
-                        content = message.content,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                if (message.toolCalls.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        message.toolCalls.forEachIndexed { index, call ->
-                            val callKey = call.id.ifBlank { "idx-$index" }
-                            key(callKey) {
-                                ToolCallCard(
-                                    stateKey = stateKey,
-                                    callKey = callKey,
-                                    call = call,
-                                )
-                            }
-                        }
-                    }
-                }
-                message.tokenUsage?.let { usage ->
-                    TokenUsageCacheStats(usage = usage)
-                }
-                when {
-                    message.status == MessageStatus.STREAMING -> {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = if (message.content.isBlank() && message.reasoning.isBlank() && message.toolCalls.isEmpty()) {
-                                    "正在生成…"
-                                } else {
-                                    "生成中…"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
 
-                    message.status == MessageStatus.ERROR -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "生成出错",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                            message.errorText?.trim()?.takeIf { it.isNotEmpty() }?.let { error ->
-                                SelectionContainer {
-                                    Text(
-                                        text = error,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error,
+@Composable
+private fun AssistantBubble(
+    message: Message,
+    onImageClick: (Int) -> Unit,
+    showActions: Boolean,
+    actionsEnabled: Boolean,
+    onBranch: () -> Unit,
+) {
+    val stateKey = if (message.id != 0L) message.id else message.createdAt
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Start,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.widthIn(max = 380.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (message.reasoning.isNotBlank()) {
+                        ExpandableReasoning(
+                            stateKey = stateKey,
+                            reasoning = message.reasoning,
+                            streaming = message.status == MessageStatus.STREAMING,
+                        )
+                    }
+                    if (message.attachments.isNotEmpty()) {
+                        AttachmentGallery(
+                            attachments = message.attachments,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            onImageClick = onImageClick,
+                        )
+                    }
+                    if (message.content.isNotBlank()) {
+                        MarkdownText(
+                            content = message.content,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    if (message.toolCalls.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            message.toolCalls.forEachIndexed { index, call ->
+                                val callKey = call.id.ifBlank { "idx-$index" }
+                                key(callKey) {
+                                    ToolCallCard(
+                                        stateKey = stateKey,
+                                        callKey = callKey,
+                                        call = call,
                                     )
                                 }
                             }
                         }
                     }
+                    message.tokenUsage?.let { usage ->
+                        TokenUsageCacheStats(usage = usage)
+                    }
+                    when {
+                        message.status == MessageStatus.STREAMING -> {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (message.content.isBlank() && message.reasoning.isBlank() && message.toolCalls.isEmpty()) {
+                                        "正在生成…"
+                                    } else {
+                                        "生成中…"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
 
-                    message.content.isBlank() && message.reasoning.isBlank() && message.toolCalls.isEmpty() -> {
-                        Text(
-                            text = "（无内容）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        message.status == MessageStatus.ERROR -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "生成出错",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                message.errorText?.trim()?.takeIf { it.isNotEmpty() }?.let { error ->
+                                    SelectionContainer {
+                                        Text(
+                                            text = error,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        message.content.isBlank() && message.reasoning.isBlank() && message.toolCalls.isEmpty() -> {
+                            Text(
+                                text = "（无内容）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
+            }
+        }
+        if (showActions && SessionHistoryPolicy.canBranchFrom(message)) {
+            Row(
+                modifier = Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MessageActionButton(
+                    label = "分支",
+                    enabled = actionsEnabled,
+                    onClick = onBranch,
+                )
             }
         }
     }

@@ -10,6 +10,7 @@ import com.wmobile.agent.domain.MessageStatus
 import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.Session
+import com.wmobile.agent.domain.SessionHistoryPolicy
 import com.wmobile.agent.domain.TokenUsage
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.domain.ToolStepLimit
@@ -92,6 +93,14 @@ class DefaultSessionManager(
         launchSessionTask(sessionId) {
             runSendMessage(sessionId, draft)
         }
+
+    override fun editUserMessageAndRegenerate(
+        sessionId: String,
+        messageId: Long,
+        content: String,
+    ): Job = launchSessionTask(sessionId) {
+        editUserMessageAndRegenerateInternal(sessionId, messageId, content)
+    }
 
     override fun compress(sessionId: String): Job =
         launchSessionTask(sessionId) {
@@ -376,61 +385,138 @@ class DefaultSessionManager(
     private suspend fun runSendMessage(sessionId: String, draft: UserMessageDraft) {
         markTurnActive(sessionId)
         try {
+            runUserTurnInternal(sessionId, draft)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            appendSystemError(sessionId, "处理消息失败：${friendlyError(t)}")
+        } finally {
+            finishTurn(sessionId)
+        }
+    }
+
+    private suspend fun runUserTurnInternal(sessionId: String, draft: UserMessageDraft) {
+        val session = repository.getSession(sessionId)
+        if (session == null) {
+            appendSystemError(sessionId, "无法发送消息：会话不存在")
+            return
+        }
+        if (session.archived) {
+            return
+        }
+        recoverInterruptedToolCalls(sessionId)
+        val model = repository.getModel(session.modelId)
+        if (model == null) {
+            appendSystemError(sessionId, "无法发送消息：未找到模型配置（${session.modelId}）")
+            return
+        }
+        val provider = repository.getProvider(model.providerId)
+        if (provider == null) {
+            appendSystemError(sessionId, "无法发送消息：未找到供应商配置（${model.providerId}）")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val workspace = repository.getWorkspace(session.workspaceId)
+        if (workspace == null) {
+            appendSystemError(sessionId, "无法发送消息：未找到工作区（${session.workspaceId}）")
+            return
+        }
+        val tools = toolExecutor.definitions()
+        val effectiveWorkspace = resolveWorkspaceForSession(workspace)
+        val toolContext = ToolContext(effectiveWorkspace, sessionId)
+        val systemPrompt = buildSystemPrompt(workspace, effectiveWorkspace, tools)
+
+        val activeSession: Session = syncInstructionReminders(session, effectiveWorkspace)
+        repository.appendMessage(
+            Message(
+                sessionId = sessionId,
+                role = MessageRole.USER,
+                content = draft.text,
+                attachments = draft.attachments,
+                status = MessageStatus.COMPLETE,
+                createdAt = now,
+            ),
+        )
+        executeConversationRounds(
+            sessionId = sessionId,
+            model = model,
+            provider = provider,
+            effectiveWorkspace = effectiveWorkspace,
+            tools = tools,
+            toolContext = toolContext,
+            systemPrompt = systemPrompt,
+            initialSession = activeSession,
+        )
+    }
+
+    private suspend fun editUserMessageAndRegenerateInternal(
+        sessionId: String,
+        messageId: Long,
+        content: String,
+    ) {
+        markTurnActive(sessionId)
+        try {
             val session = repository.getSession(sessionId)
             if (session == null) {
-                appendSystemError(sessionId, "无法发送消息：会话不存在")
+                appendSystemError(sessionId, "无法修改消息：会话不存在")
                 return
             }
             if (session.archived) {
                 return
             }
-            recoverInterruptedToolCalls(sessionId)
+            val messages = repository.getMessages(sessionId)
+            val target = messages.firstOrNull { it.id == messageId }
+            if (target == null) {
+                appendSystemError(sessionId, "无法修改消息：消息不存在或已被删除")
+                return
+            }
+            if (!SessionHistoryPolicy.isEditableUserMessage(target)) {
+                appendSystemError(sessionId, "无法修改消息：只能修改普通用户消息")
+                return
+            }
+            val trimmed = content.trim()
+            if (trimmed.isEmpty() && target.attachments.isEmpty()) {
+                appendSystemError(sessionId, "无法修改消息：内容不能为空")
+                return
+            }
             val model = repository.getModel(session.modelId)
             if (model == null) {
-                appendSystemError(sessionId, "无法发送消息：未找到模型配置（${session.modelId}）")
+                appendSystemError(sessionId, "无法修改消息：未找到模型配置（${session.modelId}）")
                 return
             }
             val provider = repository.getProvider(model.providerId)
             if (provider == null) {
-                appendSystemError(sessionId, "无法发送消息：未找到供应商配置（${model.providerId}）")
+                appendSystemError(sessionId, "无法修改消息：未找到供应商配置（${model.providerId}）")
                 return
             }
-            val now = System.currentTimeMillis()
             val workspace = repository.getWorkspace(session.workspaceId)
             if (workspace == null) {
-                appendSystemError(sessionId, "无法发送消息：未找到工作区（${session.workspaceId}）")
+                appendSystemError(sessionId, "无法修改消息：未找到工作区（${session.workspaceId}）")
                 return
             }
-            val tools = toolExecutor.definitions()
-            val effectiveWorkspace = resolveWorkspaceForSession(workspace)
-            val toolContext = ToolContext(effectiveWorkspace, sessionId)
-            val systemPrompt = buildSystemPrompt(workspace, effectiveWorkspace, tools)
-
-            val activeSession: Session = syncInstructionReminders(session, effectiveWorkspace)
-            repository.appendMessage(
-                Message(
-                    sessionId = sessionId,
-                    role = MessageRole.USER,
-                    content = draft.text,
-                    attachments = draft.attachments,
-                    status = MessageStatus.COMPLETE,
-                    createdAt = now,
-                ),
+            val remaining = messages.filter { it.id < messageId }
+            val newStart = SessionHistoryPolicy.latestSummaryId(remaining)
+            val resetHashes = SessionHistoryPolicy.shouldResetInstructionHashesForEdit(messages, messageId)
+            val updatedSession = session.copy(
+                contextStartMessageId = newStart,
+                instructionHashesJson = if (resetHashes) "{}" else session.instructionHashesJson,
+                updatedAt = System.currentTimeMillis(),
             )
-            executeConversationRounds(
+            withContext(NonCancellable) {
+                repository.deleteMessagesFromAndSaveSession(updatedSession, messageId)
+            }
+            currentCoroutineContext().ensureActive()
+            runUserTurnInternal(
                 sessionId = sessionId,
-                model = model,
-                provider = provider,
-                effectiveWorkspace = effectiveWorkspace,
-                tools = tools,
-                toolContext = toolContext,
-                systemPrompt = systemPrompt,
-                initialSession = activeSession,
+                draft = UserMessageDraft(
+                    text = trimmed,
+                    attachments = target.attachments,
+                ),
             )
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            appendSystemError(sessionId, "处理消息失败：${friendlyError(t)}")
+            appendSystemError(sessionId, "修改消息失败：${friendlyError(t)}")
         } finally {
             finishTurn(sessionId)
         }

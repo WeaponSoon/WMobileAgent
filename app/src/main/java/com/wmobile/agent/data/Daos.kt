@@ -51,6 +51,9 @@ interface MessageDao {
 
     @Update
     suspend fun update(entity: MessageEntity)
+
+    @Query("DELETE FROM messages WHERE sessionId = :sessionId AND id >= :fromMessageId")
+    suspend fun deleteFrom(sessionId: String, fromMessageId: Long)
 }
 
 @Dao
