@@ -3,6 +3,7 @@ package com.wmobile.agent
 import com.wmobile.agent.data.FileBrowserRepository
 import com.wmobile.agent.data.ShareManager
 import com.wmobile.agent.data.StorageManager
+import com.wmobile.agent.data.TextReadingProgressStore
 import com.wmobile.agent.domain.AgentRepository
 import com.wmobile.agent.domain.WebFetchConfigStore
 import com.wmobile.agent.domain.WebSearchConfigStore
@@ -34,4 +35,5 @@ data class AppContainer(
     val providerQuotaService: ProviderQuotaService,
     val renderEngine: WebRenderEngine,
     val applicationScope: CoroutineScope,
+    val textReadingProgressStore: TextReadingProgressStore,
 )

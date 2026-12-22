@@ -57,6 +57,8 @@ import com.wmobile.agent.data.FileItem
 import com.wmobile.agent.data.ShareManager
 import com.wmobile.agent.data.SharedFile
 import com.wmobile.agent.data.StorageManager
+import com.wmobile.agent.data.TextReadingProgress
+import com.wmobile.agent.data.TextReadingProgressStore
 import java.io.File
 import java.io.FileNotFoundException
 import java.text.SimpleDateFormat
@@ -192,6 +194,11 @@ data class FileBrowserGitExecutionResult(
     val output: String,
 )
 
+data class TextEditorRequest(
+    val item: FileItem,
+    val startInEditMode: Boolean = false,
+)
+
 data class FileBrowserSession(
     val token: Long = 0L,
     val mode: FileBrowserMode,
@@ -222,6 +229,7 @@ class AgentViewModel(
     private val webFetchService: WebFetchService,
     private val providerQuotaService: ProviderQuotaService,
     private val shareManager: ShareManager,
+    private val textReadingProgressStore: TextReadingProgressStore,
 ) : ViewModel() {
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
@@ -421,6 +429,9 @@ class AgentViewModel(
 
     private val _fileBrowserSession = MutableStateFlow<FileBrowserSession?>(null)
     val fileBrowserSession: StateFlow<FileBrowserSession?> = _fileBrowserSession.asStateFlow()
+
+    private val _textEditorRequest = MutableStateFlow<TextEditorRequest?>(null)
+    val textEditorRequest: StateFlow<TextEditorRequest?> = _textEditorRequest.asStateFlow()
 
     private val _incomingShare = MutableStateFlow<IncomingShareState?>(null)
     val incomingShare: StateFlow<IncomingShareState?> = _incomingShare.asStateFlow()
@@ -1353,7 +1364,30 @@ class AgentViewModel(
         browserLoadJob?.cancel()
         browserLoadJob = null
         _fileBrowserSession.value = null
+        _textEditorRequest.value = null
         workspaceCheckTick.update { it + 1 }
+    }
+
+    fun openFileTextEditor(item: FileItem, startInEditMode: Boolean = false) {
+        if (item.isDirectory) return
+        _textEditorRequest.value = TextEditorRequest(
+            item = item,
+            startInEditMode = startInEditMode,
+        )
+    }
+
+    fun closeFileTextEditor() {
+        _textEditorRequest.value = null
+    }
+
+    private fun textReadingProgressKey(item: FileItem): String =
+        item.id.ifBlank { item.path }
+
+    fun loadTextReadingProgress(item: FileItem): TextReadingProgress? =
+        textReadingProgressStore.load(textReadingProgressKey(item))
+
+    fun saveTextReadingProgress(item: FileItem, progress: TextReadingProgress) {
+        textReadingProgressStore.save(textReadingProgressKey(item), progress)
     }
 
     private fun startBrowserLoad(session: FileBrowserSession) {

@@ -75,6 +75,7 @@ private class AgentViewModelFactory(private val container: AppContainer) : ViewM
             container.webFetchService,
             container.providerQuotaService,
             container.shareManager,
+            container.textReadingProgressStore,
         ) as T
     }
 }

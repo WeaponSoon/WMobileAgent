@@ -8,6 +8,7 @@ import com.wmobile.agent.data.RoomWebFetchConfigStore
 import com.wmobile.agent.data.RoomWebSearchConfigStore
 import com.wmobile.agent.data.ShareManager
 import com.wmobile.agent.data.StorageManager
+import com.wmobile.agent.data.TextReadingProgressStore
 import com.wmobile.agent.network.DeepSeekWebFetchService
 import com.wmobile.agent.network.DeepSeekWebSearchService
 import com.wmobile.agent.network.DefaultModelGateway
@@ -37,6 +38,7 @@ class AgentApplication : Application() {
         val shareManager = ShareManager(this)
         val repository = RoomAgentRepository(this)
         val fileBrowser = FileBrowserRepository(this, storageManager)
+        val textReadingProgressStore = TextReadingProgressStore(this)
         val gateway = DefaultModelGateway()
         val searchConfigStore = RoomWebSearchConfigStore(this)
         val webSearchService = DeepSeekWebSearchService()
@@ -86,6 +88,7 @@ class AgentApplication : Application() {
             providerQuotaService,
             renderEngine,
             applicationScope,
+            textReadingProgressStore,
         )
         applicationScope.launch { repository.ensureDefaults() }
         applicationScope.launch(Dispatchers.Main.immediate) {

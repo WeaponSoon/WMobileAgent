@@ -76,23 +76,9 @@ fun FileBrowserScreen(
     var showNewDirDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
     var deleteTarget by remember { mutableStateOf<FileItem?>(null) }
-    var textEditorItem by remember { mutableStateOf<FileItem?>(null) }
     var imagePreviewItem by remember { mutableStateOf<FileItem?>(null) }
     var showGitScreen by rememberSaveable { mutableStateOf(false) }
 
-    val editorItem = textEditorItem
-    if (editorItem != null) {
-        FileTextEditorScreen(
-            viewModel = viewModel,
-            item = editorItem,
-            context = context,
-            onBack = { textEditorItem = null },
-            onOpenWithOtherApp = {
-                viewModel.openFileBrowserItem(context, editorItem, forceChooser = true)
-            },
-        )
-        return
-    }
     if (showGitScreen) {
         FileBrowserGitScreen(
             viewModel = viewModel,
@@ -341,14 +327,14 @@ fun FileBrowserScreen(
                                     } else {
                                         when {
                                             isHtml -> viewModel.openH5BrowserForFileBrowserItem(context, item)
-                                            viewModel.isFileBrowserTextItem(item) -> textEditorItem = item
+                                            viewModel.isFileBrowserTextItem(item) -> viewModel.openFileTextEditor(item)
                                             viewModel.isFileBrowserImageItem(item) -> imagePreviewItem = item
                                             else -> viewModel.openFileBrowserItem(context, item)
                                         }
                                     }
                                 },
                                 onOpenHtml = { viewModel.openH5BrowserForFileBrowserItem(context, item) },
-                                onEditText = { textEditorItem = item },
+                                onEditText = { viewModel.openFileTextEditor(item, startInEditMode = true) },
                                 onOpenWith = { viewModel.openFileBrowserItem(context, item, forceChooser = true) },
                                 onShare = { viewModel.shareFileBrowserItem(context, item) },
                                 onCopy = { viewModel.copyFileBrowserItem(item) },

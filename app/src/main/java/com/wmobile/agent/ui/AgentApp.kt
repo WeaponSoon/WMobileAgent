@@ -140,6 +140,7 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
     val incomingShare by viewModel.incomingShare.collectAsStateWithLifecycle()
     val pendingGitAuthRequests by viewModel.pendingGitAuthRequests.collectAsStateWithLifecycle()
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    val textEditorRequest by viewModel.textEditorRequest.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -247,50 +248,61 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
     BackHandler(enabled = !showingShare && !inChat && selectedTab != 0) {
         selectedTab = 0
     }
-    Scaffold(
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        contentWindowInsets = WindowInsets.systemBars.only(
-            WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
-        ),
-        bottomBar = {
-            if (!showingShare && !inChat) {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        icon = { Icon(Icons.Default.Chat, contentDescription = null) },
-                        label = { Text("会话") },
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        icon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                        label = { Text("工作区") },
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
-                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                        label = { Text("设置") },
-                    )
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            contentWindowInsets = WindowInsets.systemBars.only(
+                WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
+            ),
+            bottomBar = {
+                if (!showingShare && !inChat) {
+                    NavigationBar {
+                        NavigationBarItem(
+                            selected = selectedTab == 0,
+                            onClick = { selectedTab = 0 },
+                            icon = { Icon(Icons.Default.Chat, contentDescription = null) },
+                            label = { Text("会话") },
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 1,
+                            onClick = { selectedTab = 1 },
+                            icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                            label = { Text("工作区") },
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 2,
+                            onClick = { selectedTab = 2 },
+                            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                            label = { Text("设置") },
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (showingShare) {
+                    ShareReceiveScreen(viewModel = viewModel)
+                } else {
+                    when (selectedTab) {
+                        0 -> SessionScreen(viewModel = viewModel)
+                        1 -> WorkspaceScreen(viewModel = viewModel)
+                        2 -> ProviderScreen(viewModel = viewModel)
+                    }
                 }
             }
-        },
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
-            if (showingShare) {
-                ShareReceiveScreen(viewModel = viewModel)
-            } else {
-                when (selectedTab) {
-                    0 -> SessionScreen(viewModel = viewModel)
-                    1 -> WorkspaceScreen(viewModel = viewModel)
-                    2 -> ProviderScreen(viewModel = viewModel)
-                }
-            }
+        }
+
+        val editorRequest = textEditorRequest
+        if (editorRequest != null) {
+            FileTextEditorScreen(
+                viewModel = viewModel,
+                request = editorRequest,
+                onClose = { viewModel.closeFileTextEditor() },
+            )
         }
     }
 
