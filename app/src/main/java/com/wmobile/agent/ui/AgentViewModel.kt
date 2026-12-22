@@ -938,7 +938,7 @@ class AgentViewModel(
                     return@launch
                 }
                 if (!SessionHistoryPolicy.canBranchFrom(message)) {
-                    throw IllegalArgumentException("只能从普通用户消息或助手消息创建分支")
+                    throw IllegalArgumentException("只能从一轮对话的最终助手回复创建分支")
                 }
                 val all = repository.getMessages(source.id)
                 val prefix = SessionHistoryPolicy.branchPrefix(all, message.id)

@@ -14,8 +14,14 @@ object SessionHistoryPolicy {
     fun isEditableUserMessage(message: Message): Boolean =
         message.role == MessageRole.USER && !isGeneratedUserMessage(message)
 
+    /**
+     * 分支以完整的一轮对话为单位：只能从一轮结束时的最终助手回复分支，
+     * 工具调用中间步骤、用户消息以及出错/流式中的回复都不作为分支点。
+     */
     fun canBranchFrom(message: Message): Boolean =
-        message.role == MessageRole.ASSISTANT || isEditableUserMessage(message)
+        message.role == MessageRole.ASSISTANT &&
+            message.status == MessageStatus.COMPLETE &&
+            message.toolCalls.isEmpty()
 
     fun branchPrefix(messages: List<Message>, throughMessageId: Long): List<Message>? {
         val index = messages.indexOfFirst { it.id == throughMessageId }

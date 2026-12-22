@@ -133,12 +133,39 @@ class SessionHistoryPolicyTest {
         val user = message(1, MessageRole.USER, "普通用户消息")
         assertFalse(SessionHistoryPolicy.isGeneratedUserMessage(user))
         assertTrue(SessionHistoryPolicy.isEditableUserMessage(user))
-        assertTrue(SessionHistoryPolicy.canBranchFrom(user))
+        assertFalse(SessionHistoryPolicy.canBranchFrom(user))
 
         val assistant = message(2, MessageRole.ASSISTANT, "助手回复")
         assertFalse(SessionHistoryPolicy.isGeneratedUserMessage(assistant))
         assertFalse(SessionHistoryPolicy.isEditableUserMessage(assistant))
         assertTrue(SessionHistoryPolicy.canBranchFrom(assistant))
+
+        val toolCallStep = Message(
+            id = 20,
+            sessionId = "session-1",
+            role = MessageRole.ASSISTANT,
+            content = "正在读取文件",
+            toolCalls = listOf(ToolCall(id = "call_1", name = "read_text", argumentsJson = "{}")),
+        )
+        assertFalse(SessionHistoryPolicy.canBranchFrom(toolCallStep))
+
+        val streamingAssistant = Message(
+            id = 21,
+            sessionId = "session-1",
+            role = MessageRole.ASSISTANT,
+            content = "生成中",
+            status = MessageStatus.STREAMING,
+        )
+        assertFalse(SessionHistoryPolicy.canBranchFrom(streamingAssistant))
+
+        val errorAssistant = Message(
+            id = 22,
+            sessionId = "session-1",
+            role = MessageRole.ASSISTANT,
+            content = "失败",
+            status = MessageStatus.ERROR,
+        )
+        assertFalse(SessionHistoryPolicy.canBranchFrom(errorAssistant))
 
         val systemReminderPseudoUser = message(
             3,
@@ -219,6 +246,35 @@ class SessionHistoryPolicyTest {
                 1,
             ),
         )
+    }
+
+    @Test
+    fun branchPointIsCompletedTurnFinalAssistantReply() {
+        val messages = listOf(
+            message(1, MessageRole.USER, "读取文件"),
+            Message(
+                id = 2,
+                sessionId = "session-1",
+                role = MessageRole.ASSISTANT,
+                content = "",
+                toolCalls = listOf(ToolCall(id = "call_1", name = "read_text", argumentsJson = "{}")),
+                status = MessageStatus.COMPLETE,
+            ),
+            message(3, MessageRole.TOOL, "文件内容").copy(toolCallId = "call_1", toolName = "read_text"),
+            message(4, MessageRole.ASSISTANT, "文件内容如下……"),
+            message(5, MessageRole.USER, "继续处理"),
+            message(6, MessageRole.ASSISTANT, "处理完成"),
+        )
+
+        assertFalse(SessionHistoryPolicy.canBranchFrom(messages[0]))
+        assertFalse(SessionHistoryPolicy.canBranchFrom(messages[1]))
+        assertFalse(SessionHistoryPolicy.canBranchFrom(messages[2]))
+        assertTrue(SessionHistoryPolicy.canBranchFrom(messages[3]))
+        assertFalse(SessionHistoryPolicy.canBranchFrom(messages[4]))
+        assertTrue(SessionHistoryPolicy.canBranchFrom(messages[5]))
+
+        val prefix = SessionHistoryPolicy.branchPrefix(messages, 4)
+        assertEquals(listOf(1L, 2L, 3L, 4L), prefix?.map { it.id })
     }
 
     @Test

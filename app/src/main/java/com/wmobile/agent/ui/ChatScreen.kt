@@ -889,7 +889,6 @@ private fun MessageBubble(
             showActions = showActions,
             actionsEnabled = actionsEnabled,
             onEdit = onEdit,
-            onBranch = onBranch,
         )
         MessageRole.ASSISTANT -> AssistantBubble(
             message = message,
@@ -912,10 +911,8 @@ private fun UserBubble(
     showActions: Boolean,
     actionsEnabled: Boolean,
     onEdit: () -> Unit,
-    onBranch: () -> Unit,
 ) {
     val canEdit = SessionHistoryPolicy.isEditableUserMessage(message)
-    val canBranch = SessionHistoryPolicy.canBranchFrom(message)
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
@@ -945,7 +942,7 @@ private fun UserBubble(
                 }
             }
         }
-        if (showActions && (canEdit || canBranch)) {
+        if (showActions && canEdit) {
             Row(
                 modifier = Modifier.padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -956,13 +953,6 @@ private fun UserBubble(
                         label = "修改",
                         enabled = actionsEnabled,
                         onClick = onEdit,
-                    )
-                }
-                if (canBranch) {
-                    MessageActionButton(
-                        label = "分支",
-                        enabled = actionsEnabled,
-                        onClick = onBranch,
                     )
                 }
             }
