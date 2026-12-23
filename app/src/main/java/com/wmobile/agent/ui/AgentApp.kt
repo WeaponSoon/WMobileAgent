@@ -12,9 +12,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Folder
@@ -42,10 +46,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -304,6 +310,8 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
                 onClose = { viewModel.closeFileTextEditor() },
             )
         }
+
+        TtsPlaybackOverlay(viewModel)
     }
 
     val activeGitAuth = pendingGitAuthRequests.firstOrNull()
@@ -322,6 +330,34 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
                 viewModel.cancelGitAuthRequest(activeGitAuth.id)
             },
         )
+    }
+}
+
+@Composable
+private fun TtsPlaybackOverlay(viewModel: AgentViewModel) {
+    val playbackState by viewModel.ttsPlaybackState.collectAsStateWithLifecycle()
+    if (!playbackState.active) return
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(
+                WindowInsets.systemBars
+                    .only(WindowInsetsSides.Bottom)
+                    .union(WindowInsets.ime),
+            ),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            TtsPlaybackBar(
+                state = playbackState,
+                onStop = { viewModel.stopTts() },
+            )
+        }
     }
 }
 

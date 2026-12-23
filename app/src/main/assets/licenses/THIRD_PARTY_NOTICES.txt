@@ -74,6 +74,27 @@ available from those upstream projects. Notable licenses/components:
   - Android MediaCodec / system libraries are used through standard Android
     interfaces.
 
+sherpa-onnx 2.0.4 (on-device speech synthesis framework)
+--------------------------------------------------------
+WMobileAgent bundles the unmodified official sherpa-onnx Android AAR
+(app/libs/sherpa-onnx-2.0.4.aar), including onnxruntime and the
+sherpa-onnx native JNI libraries for arm64-v8a. sherpa-onnx is licensed
+under the Apache License, Version 2.0. A copy of the license text is
+included at:
+  assets/licenses/SHERPA-ONNX-Apache-2.0.txt
+Upstream project: https://github.com/k2-fsa/sherpa-onnx
+
+Local TTS model (downloaded at runtime, not bundled in the APK)
+---------------------------------------------------------------
+The vits-melo-tts-zh_en model is not packaged in the application. It is
+downloaded only when the user explicitly requests it from the settings
+screen, from the public Hugging Face repository:
+  https://huggingface.co/csukuangfj/vits-melo-tts-zh_en
+(mirror: https://hf-mirror.com/csukuangfj/vits-melo-tts-zh_en)
+The MeloTTS model is distributed under the MIT License. A copy of the
+model license text is included at:
+  assets/licenses/vits-melo-tts-zh_en-LICENSE.txt
+
 Other third-party libraries
 ---------------------------
 WMobileAgent also uses AndroidX, Kotlin, Kotlin Coroutines, kotlinx.serialization,

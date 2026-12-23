@@ -19,6 +19,7 @@ import com.wmobile.agent.command.GitCommandService
 import com.wmobile.agent.network.CefriumWebRenderEngine
 import com.wmobile.agent.runtime.DefaultSessionManager
 import com.wmobile.agent.tools.DefaultToolExecutor
+import com.wmobile.agent.tts.TtsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +40,7 @@ class AgentApplication : Application() {
         val repository = RoomAgentRepository(this)
         val fileBrowser = FileBrowserRepository(this, storageManager)
         val textReadingProgressStore = TextReadingProgressStore(this)
+        val ttsManager = TtsManager(this)
         val gateway = DefaultModelGateway()
         val searchConfigStore = RoomWebSearchConfigStore(this)
         val webSearchService = DeepSeekWebSearchService()
@@ -89,6 +91,7 @@ class AgentApplication : Application() {
             renderEngine,
             applicationScope,
             textReadingProgressStore,
+            ttsManager,
         )
         applicationScope.launch { repository.ensureDefaults() }
         applicationScope.launch(Dispatchers.Main.immediate) {

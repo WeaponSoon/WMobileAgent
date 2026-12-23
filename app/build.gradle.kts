@@ -68,6 +68,8 @@ dependencies {
     implementation("com.cefrium:cefrium-sdk-core:0.23.0")
     implementation("com.cefrium:cefrium-native-libre-arm64-v8a:0.23.0")
 
+    implementation(files("libs/sherpa-onnx-2.0.4.aar"))
+
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

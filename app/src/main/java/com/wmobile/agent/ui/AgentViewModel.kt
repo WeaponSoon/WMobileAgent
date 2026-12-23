@@ -60,6 +60,10 @@ import com.wmobile.agent.data.SharedFile
 import com.wmobile.agent.data.StorageManager
 import com.wmobile.agent.data.TextReadingProgress
 import com.wmobile.agent.data.TextReadingProgressStore
+import com.wmobile.agent.tts.TtsManager
+import com.wmobile.agent.tts.TtsModelState
+import com.wmobile.agent.tts.TtsOwnerKeys
+import com.wmobile.agent.tts.TtsPlaybackState
 import java.io.File
 import java.io.FileNotFoundException
 import java.text.SimpleDateFormat
@@ -231,7 +235,58 @@ class AgentViewModel(
     private val providerQuotaService: ProviderQuotaService,
     private val shareManager: ShareManager,
     private val textReadingProgressStore: TextReadingProgressStore,
+    private val ttsManager: TtsManager,
 ) : ViewModel() {
+
+    val ttsModelState: StateFlow<TtsModelState> = ttsManager.modelState
+    val ttsPlaybackState: StateFlow<TtsPlaybackState> = ttsManager.playbackState
+    val ttsAutoReadAnswers: StateFlow<Boolean> = ttsManager.autoReadAnswers
+
+    fun setTtsAutoReadAnswers(enabled: Boolean) {
+        ttsManager.setAutoReadAnswers(enabled)
+    }
+
+    fun downloadTtsModel() {
+        ttsManager.downloadModel()
+    }
+
+    fun cancelTtsModelDownload() {
+        ttsManager.cancelModelDownload()
+    }
+
+    fun deleteTtsModel() {
+        ttsManager.deleteModel()
+    }
+
+    fun speakTts(
+        ownerKey: String,
+        title: String,
+        text: String,
+        startOffset: Int = 0,
+        endOffset: Int = text.length,
+        markdown: Boolean = false,
+    ) {
+        ttsManager.speak(ownerKey, title, text, startOffset, endOffset, markdown)
+    }
+
+    fun speakAssistantMessage(sessionId: String, message: Message) {
+        ttsManager.speak(
+            ownerKey = TtsOwnerKeys.chat(sessionId, message.id),
+            title = "助手回答",
+            text = message.content,
+            startOffset = 0,
+            endOffset = message.content.length,
+            markdown = true,
+        )
+    }
+
+    fun stopTts() {
+        ttsManager.stop()
+    }
+
+    fun stopTtsForOwnerPrefix(prefix: String) {
+        ttsManager.stopForOwnerPrefix(prefix)
+    }
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()

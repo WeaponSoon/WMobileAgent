@@ -76,6 +76,7 @@ private class AgentViewModelFactory(private val container: AppContainer) : ViewM
             container.providerQuotaService,
             container.shareManager,
             container.textReadingProgressStore,
+            container.ttsManager,
         ) as T
     }
 }

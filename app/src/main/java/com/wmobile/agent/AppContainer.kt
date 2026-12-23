@@ -16,6 +16,7 @@ import com.wmobile.agent.network.ProviderQuotaService
 import com.wmobile.agent.network.WebFetchService
 import com.wmobile.agent.network.WebSearchService
 import com.wmobile.agent.runtime.SessionManager
+import com.wmobile.agent.tts.TtsManager
 import kotlinx.coroutines.CoroutineScope
 
 data class AppContainer(
@@ -36,4 +37,5 @@ data class AppContainer(
     val renderEngine: WebRenderEngine,
     val applicationScope: CoroutineScope,
     val textReadingProgressStore: TextReadingProgressStore,
+    val ttsManager: TtsManager,
 )

@@ -64,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -102,8 +103,11 @@ import com.wmobile.agent.command.BackgroundTaskStatus
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.domain.cacheHitRate
 import com.wmobile.agent.domain.totalInputTokens
+import com.wmobile.agent.tts.TtsOwnerKeys
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -126,6 +130,18 @@ fun ChatScreen(
     val pendingTextImport by viewModel.pendingTextImport.collectAsStateWithLifecycle()
     val contextUsage by viewModel.contextUsage.collectAsStateWithLifecycle()
     val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
+    val activeTtsOwnerKey by remember(sessionId) {
+        viewModel.ttsPlaybackState
+            .map { state -> if (state.active) state.ownerKey else null }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val ttsAutoReadAnswers by viewModel.ttsAutoReadAnswers.collectAsStateWithLifecycle()
+
+    DisposableEffect(sessionId) {
+        onDispose {
+            viewModel.stopTtsForOwnerPrefix(TtsOwnerKeys.chatSessionPrefix(sessionId))
+        }
+    }
 
     val session = sessions.firstOrNull { it.id == sessionId }
     if (session == null) {
@@ -154,6 +170,30 @@ fun ChatScreen(
     val isActive = sessionId in activeSessionIds
     val isGeneratingTitle = sessionId in titleGenerationSessionIds
     val isArchived = session.archived
+    val ttsOpenedAt = remember(sessionId) { System.currentTimeMillis() }
+    val ttsStreamingKeys = remember(sessionId) { mutableSetOf<String>() }
+    val ttsSeenKeys = remember(sessionId) { mutableSetOf<String>() }
+    val ttsSpokenKeys = remember(sessionId) { mutableSetOf<String>() }
+    LaunchedEffect(sessionId, messages, ttsAutoReadAnswers, isArchived) {
+        for (message in messages) {
+            if (message.sessionId != sessionId) continue
+            val key = messageKey(message)
+            if (message.role == MessageRole.ASSISTANT && message.status == MessageStatus.STREAMING) {
+                ttsStreamingKeys.add(key)
+                continue
+            }
+            if (message.role != MessageRole.ASSISTANT) continue
+            val wasStreaming = ttsStreamingKeys.remove(key)
+            if (message.status != MessageStatus.COMPLETE || message.toolCalls.isNotEmpty()) continue
+            val firstSeen = ttsSeenKeys.add(key)
+            if (!firstSeen) continue
+            if (message.content.isBlank()) continue
+            if (!ttsAutoReadAnswers || isArchived) continue
+            if (!wasStreaming && message.createdAt < ttsOpenedAt) continue
+            if (!ttsSpokenKeys.add(key)) continue
+            viewModel.speakAssistantMessage(sessionId, message)
+        }
+    }
     val sessionBackgroundTasks = remember(backgroundTasks, sessionId) {
         backgroundTasks.filter { it.sessionId == sessionId }
     }
@@ -451,6 +491,9 @@ fun ChatScreen(
             actionsEnabled = !isActive && !isArchived,
             onEditMessage = { editMessageTarget = it },
             onBranchMessage = { viewModel.branchSessionFromMessage(it) },
+            activeTtsOwnerKey = activeTtsOwnerKey,
+            onSpeakMessage = { message -> viewModel.speakAssistantMessage(sessionId, message) },
+            onStopTts = { viewModel.stopTts() },
         )
 
         HorizontalDivider()
@@ -667,6 +710,9 @@ private fun MessageList(
     actionsEnabled: Boolean = true,
     onEditMessage: (Message) -> Unit = {},
     onBranchMessage: (Message) -> Unit = {},
+    activeTtsOwnerKey: String? = null,
+    onSpeakMessage: (Message) -> Unit = {},
+    onStopTts: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     var followBottom by remember(sessionId) { mutableStateOf(true) }
@@ -767,6 +813,9 @@ private fun MessageList(
                     actionsEnabled = actionsEnabled,
                     onEdit = { onEditMessage(message) },
                     onBranch = { onBranchMessage(message) },
+                    activeTtsOwnerKey = activeTtsOwnerKey,
+                    onSpeak = { onSpeakMessage(message) },
+                    onStopTts = onStopTts,
                 )
             }
         }
@@ -881,6 +930,9 @@ private fun MessageBubble(
     actionsEnabled: Boolean,
     onEdit: () -> Unit,
     onBranch: () -> Unit,
+    activeTtsOwnerKey: String? = null,
+    onSpeak: () -> Unit = {},
+    onStopTts: () -> Unit = {},
 ) {
     when (message.role) {
         MessageRole.USER -> UserBubble(
@@ -896,6 +948,9 @@ private fun MessageBubble(
             showActions = showActions,
             actionsEnabled = actionsEnabled,
             onBranch = onBranch,
+            activeTtsOwnerKey = activeTtsOwnerKey,
+            onSpeak = onSpeak,
+            onStopTts = onStopTts,
         )
         MessageRole.TOOL -> ToolResultBubble(message, onImageClick)
         MessageRole.SYSTEM -> SystemBubble(message, onImageClick)
@@ -992,6 +1047,9 @@ private fun AssistantBubble(
     showActions: Boolean,
     actionsEnabled: Boolean,
     onBranch: () -> Unit,
+    activeTtsOwnerKey: String? = null,
+    onSpeak: () -> Unit = {},
+    onStopTts: () -> Unit = {},
 ) {
     val stateKey = if (message.id != 0L) message.id else message.createdAt
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1097,17 +1155,38 @@ private fun AssistantBubble(
                 }
             }
         }
-        if (showActions && SessionHistoryPolicy.canBranchFrom(message)) {
+        val canBranch = SessionHistoryPolicy.canBranchFrom(message)
+        val canRead = message.status == MessageStatus.COMPLETE &&
+            message.toolCalls.isEmpty() &&
+            message.content.isNotBlank()
+        if (showActions && (canBranch || canRead)) {
             Row(
                 modifier = Modifier.padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                MessageActionButton(
-                    label = "分支",
-                    enabled = actionsEnabled,
-                    onClick = onBranch,
-                )
+                if (canBranch) {
+                    MessageActionButton(
+                        label = "分支",
+                        enabled = actionsEnabled,
+                        onClick = onBranch,
+                    )
+                }
+                if (canRead) {
+                    val ownerKey = TtsOwnerKeys.chat(message.sessionId, message.id)
+                    val speaking = activeTtsOwnerKey == ownerKey
+                    MessageActionButton(
+                        label = if (speaking) "停止" else "朗读",
+                        enabled = if (speaking) true else actionsEnabled,
+                        onClick = {
+                            if (speaking) {
+                                onStopTts()
+                            } else {
+                                onSpeak()
+                            }
+                        },
+                    )
+                }
             }
         }
     }

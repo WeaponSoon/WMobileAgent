@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,9 +44,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,14 +73,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,17 +94,22 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wmobile.agent.data.TextReadingProgress
+import com.wmobile.agent.tts.TtsOwnerKeys
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 private enum class EditorMode { READ, EDIT }
 
 private enum class PendingEditAction { CLOSE, SWITCH_TO_READ }
+
+private enum class TextTtsGestureMode { NONE, SELECT_RANGE, PICK_POSITION }
 
 private val EditorTopBarHeight = 64.dp
 
@@ -109,6 +124,12 @@ internal fun FileTextEditorScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val fileKey = remember(item.id, item.path) { item.id.ifBlank { item.path } }
+    val ttsOwnerKey = remember(fileKey) { TtsOwnerKeys.file(fileKey) }
+    val fileTtsSpeaking by remember(ttsOwnerKey) {
+        viewModel.ttsPlaybackState
+            .map { state -> state.active && state.ownerKey == ttsOwnerKey }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
     val savedProgress = remember(fileKey) { viewModel.loadTextReadingProgress(item) }
     val scrollState = remember(fileKey) { ScrollState(0) }
     val focusRequester = remember(fileKey) { FocusRequester() }
@@ -132,6 +153,18 @@ internal fun FileTextEditorScreen(
     var restoreDone by remember(fileKey) { mutableStateOf(false) }
     var chromeVisible by remember(fileKey) { mutableStateOf(false) }
     var pendingAction by remember(fileKey) { mutableStateOf<PendingEditAction?>(null) }
+    var ttsGestureMode by remember(fileKey) { mutableStateOf(TextTtsGestureMode.NONE) }
+    var ttsSelection by remember(fileKey) { mutableStateOf<TextRange?>(null) }
+    var ttsMenuExpanded by remember(fileKey) { mutableStateOf(false) }
+
+    fun exitTtsGestureMode() {
+        ttsGestureMode = TextTtsGestureMode.NONE
+        ttsSelection = null
+    }
+
+    fun stopFileTts() {
+        viewModel.stopTtsForOwnerPrefix(ttsOwnerKey)
+    }
 
     val currentEditorState = editorState
     val dirty by remember(currentEditorState, original) {
@@ -183,11 +216,17 @@ internal fun FileTextEditorScreen(
     }
 
     fun closeEditorNow() {
+        stopFileTts()
+        exitTtsGestureMode()
+        ttsMenuExpanded = false
         persistProgress()
         onClose()
     }
 
     fun switchToReadNow() {
+        stopFileTts()
+        exitTtsGestureMode()
+        ttsMenuExpanded = false
         persistProgress()
         focusManager.clearFocus()
         keyboardController?.hide()
@@ -215,6 +254,9 @@ internal fun FileTextEditorScreen(
 
     fun discardAndRun(action: PendingEditAction) {
         pendingAction = null
+        stopFileTts()
+        exitTtsGestureMode()
+        ttsMenuExpanded = false
         // 保留进入编辑前的阅读进度，不把未保存改动的长度/偏移写成进度。
         editorState = null
         textLayout = null
@@ -230,6 +272,9 @@ internal fun FileTextEditorScreen(
 
     fun switchToEditMode() {
         if (loading || error != null || saving) return
+        stopFileTts()
+        exitTtsGestureMode()
+        ttsMenuExpanded = false
         persistProgress()
         val text = content
         val initialOffset = topCharOffsetFor(textLayout, scrollState.value, text.length)
@@ -354,9 +399,10 @@ internal fun FileTextEditorScreen(
     val hideSystemBars = mode == EditorMode.READ &&
         !chromeVisible &&
         !loading &&
-        error == null
+        error == null &&
+        ttsGestureMode == TextTtsGestureMode.NONE
 
-    LaunchedEffect(mode, chromeVisible, loading, error, activity) {
+    LaunchedEffect(mode, chromeVisible, loading, error, ttsGestureMode, activity) {
         val window = activity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         if (hideSystemBars) {
@@ -378,6 +424,12 @@ internal fun FileTextEditorScreen(
         }
     }
 
+    DisposableEffect(fileKey) {
+        onDispose {
+            viewModel.stopTtsForOwnerPrefix(ttsOwnerKey)
+        }
+    }
+
     DisposableEffect(lifecycleOwner, fileKey) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
@@ -392,7 +444,11 @@ internal fun FileTextEditorScreen(
     }
 
     BackHandler {
-        requestAction(PendingEditAction.CLOSE)
+        if (ttsGestureMode != TextTtsGestureMode.NONE) {
+            exitTtsGestureMode()
+        } else {
+            requestAction(PendingEditAction.CLOSE)
+        }
     }
 
     val textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -410,6 +466,24 @@ internal fun FileTextEditorScreen(
     }
 
     val showChrome = mode == EditorMode.EDIT || chromeVisible || loading || error != null
+    val selectionHighlight = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+    val displayContent = remember(content, ttsGestureMode, ttsSelection, selectionHighlight) {
+        val range = ttsSelection
+        if (
+            ttsGestureMode == TextTtsGestureMode.SELECT_RANGE &&
+            range != null &&
+            !range.collapsed &&
+            range.min >= 0 &&
+            range.max <= content.length
+        ) {
+            buildAnnotatedString {
+                append(content)
+                addStyle(SpanStyle(background = selectionHighlight), range.min, range.max)
+            }
+        } else {
+            AnnotatedString(content)
+        }
+    }
     val editInsets = WindowInsets.systemBars
         .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
         .union(WindowInsets.ime)
@@ -474,30 +548,129 @@ internal fun FileTextEditorScreen(
                 }
 
                 mode == EditorMode.READ -> {
+                    val inTtsGestureMode = ttsGestureMode != TextTtsGestureMode.NONE
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(MaterialTheme.colorScheme.background)
                             .windowInsetsPadding(WindowInsets.displayCutout)
-                            .pointerInput(fileKey) {
-                                detectPassiveTap {
-                                    chromeVisible = !chromeVisible
-                                }
-                            },
+                            .then(
+                                if (!inTtsGestureMode) {
+                                    Modifier.pointerInput(fileKey) {
+                                        detectPassiveTap {
+                                            chromeVisible = !chromeVisible
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
-                        SelectionContainer(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 16.dp, vertical = 16.dp),
-                        ) {
-                            Text(
-                                text = content,
-                                style = textStyle,
+                        if (!inTtsGestureMode) {
+                            SelectionContainer(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .verticalScroll(scrollState),
-                                onTextLayout = { textLayout = it },
-                            )
+                                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                            ) {
+                                Text(
+                                    text = content,
+                                    style = textStyle,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(scrollState),
+                                    onTextLayout = { textLayout = it },
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 16.dp, vertical = 16.dp)
+                                    .pointerInput(fileKey, ttsGestureMode, content) {
+                                        when (ttsGestureMode) {
+                                            TextTtsGestureMode.SELECT_RANGE -> {
+                                                var anchor = 0
+                                                fun offsetAt(position: Offset): Int? {
+                                                    val layout = textLayout ?: return null
+                                                    val x = position.x.coerceIn(0f, layout.size.width.toFloat())
+                                                    val y = (position.y + scrollState.value)
+                                                        .coerceIn(0f, layout.size.height.toFloat())
+                                                    return layout.getOffsetForPosition(Offset(x, y))
+                                                        .coerceIn(0, content.length)
+                                                }
+                                                detectDragGestures(
+                                                    onDragStart = { position ->
+                                                        val offset = offsetAt(position)
+                                                        if (offset != null) {
+                                                            anchor = offset
+                                                            ttsSelection = TextRange(offset, offset)
+                                                        }
+                                                    },
+                                                    onDrag = { change, _ ->
+                                                        change.consume()
+                                                        val offset = offsetAt(change.position)
+                                                        if (offset != null) {
+                                                            val start = minOf(anchor, offset)
+                                                            val end = maxOf(anchor, offset)
+                                                            val current = ttsSelection
+                                                            if (current?.start != start || current.end != end) {
+                                                                ttsSelection = TextRange(start, end)
+                                                            }
+                                                        }
+                                                    },
+                                                )
+                                            }
+
+                                            TextTtsGestureMode.PICK_POSITION -> {
+                                                detectTapGestures { position ->
+                                                    val layout = textLayout
+                                                    if (layout != null) {
+                                                        val x = position.x.coerceIn(0f, layout.size.width.toFloat())
+                                                        val y = (position.y + scrollState.value)
+                                                            .coerceIn(0f, layout.size.height.toFloat())
+                                                        val rawOffset = layout
+                                                            .getOffsetForPosition(Offset(x, y))
+                                                            .coerceIn(0, content.length)
+                                                        var startOffset = rawOffset
+                                                        while (startOffset < content.length && content[startOffset].isWhitespace()) {
+                                                            startOffset++
+                                                        }
+                                                        if (startOffset >= content.length) {
+                                                            var index = content.length - 1
+                                                            while (index >= 0 && content[index].isWhitespace()) {
+                                                                index--
+                                                            }
+                                                            startOffset = index
+                                                        }
+                                                        if (startOffset in 0 until content.length) {
+                                                            ttsMenuExpanded = false
+                                                            viewModel.speakTts(
+                                                                ownerKey = ttsOwnerKey,
+                                                                title = "从指定位置朗读",
+                                                                text = content,
+                                                                startOffset = startOffset,
+                                                                endOffset = content.length,
+                                                                markdown = false,
+                                                            )
+                                                            exitTtsGestureMode()
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            TextTtsGestureMode.NONE -> Unit
+                                        }
+                                    },
+                            ) {
+                                Text(
+                                    text = displayContent,
+                                    style = textStyle,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(scrollState, enabled = false),
+                                    onTextLayout = { textLayout = it },
+                                )
+                            }
                         }
                     }
                 }
@@ -552,7 +725,13 @@ internal fun FileTextEditorScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             IconButton(
-                                onClick = { requestAction(PendingEditAction.CLOSE) },
+                                onClick = {
+                                    if (ttsGestureMode != TextTtsGestureMode.NONE) {
+                                        exitTtsGestureMode()
+                                    } else {
+                                        requestAction(PendingEditAction.CLOSE)
+                                    }
+                                },
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.ArrowBack,
@@ -584,6 +763,67 @@ internal fun FileTextEditorScreen(
                             }
                             if (!loading && error == null) {
                                 if (mode == EditorMode.READ) {
+                                    Box {
+                                        IconButton(
+                                            onClick = { ttsMenuExpanded = true },
+                                            enabled = !saving && content.isNotBlank(),
+                                        ) {
+                                            Icon(
+                                                Icons.Default.VolumeUp,
+                                                contentDescription = "朗读",
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = ttsMenuExpanded,
+                                            onDismissRequest = { ttsMenuExpanded = false },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("全文朗读") },
+                                                enabled = content.isNotBlank(),
+                                                onClick = {
+                                                    ttsMenuExpanded = false
+                                                    exitTtsGestureMode()
+                                                    viewModel.speakTts(
+                                                        ownerKey = ttsOwnerKey,
+                                                        title = "全文朗读",
+                                                        text = content,
+                                                        startOffset = 0,
+                                                        endOffset = content.length,
+                                                        markdown = false,
+                                                    )
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("选择区域朗读") },
+                                                enabled = content.isNotBlank(),
+                                                onClick = {
+                                                    ttsMenuExpanded = false
+                                                    ttsSelection = null
+                                                    ttsGestureMode = TextTtsGestureMode.SELECT_RANGE
+                                                    chromeVisible = true
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("从指定位置朗读") },
+                                                enabled = content.isNotBlank(),
+                                                onClick = {
+                                                    ttsMenuExpanded = false
+                                                    ttsSelection = null
+                                                    ttsGestureMode = TextTtsGestureMode.PICK_POSITION
+                                                    chromeVisible = true
+                                                },
+                                            )
+                                            if (fileTtsSpeaking) {
+                                                DropdownMenuItem(
+                                                    text = { Text("停止朗读") },
+                                                    onClick = {
+                                                        ttsMenuExpanded = false
+                                                        stopFileTts()
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
                                     TextButton(
                                         onClick = { switchToEditMode() },
                                         enabled = !saving,
@@ -598,6 +838,81 @@ internal fun FileTextEditorScreen(
                                     }
                                 } else {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                        val editorForTts = editorState
+                                        val hasEditTtsText = editorForTts?.text?.isNotBlank() == true
+                                        Box {
+                                            IconButton(
+                                                onClick = { ttsMenuExpanded = true },
+                                                enabled = !saving && hasEditTtsText,
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.VolumeUp,
+                                                    contentDescription = "朗读",
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = ttsMenuExpanded,
+                                                onDismissRequest = { ttsMenuExpanded = false },
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("全文朗读") },
+                                                    enabled = hasEditTtsText,
+                                                    onClick = {
+                                                        ttsMenuExpanded = false
+                                                        val state = editorState
+                                                        val text = state?.text?.toString().orEmpty()
+                                                        if (text.isNotBlank()) {
+                                                            focusManager.clearFocus()
+                                                            keyboardController?.hide()
+                                                            viewModel.speakTts(
+                                                                ownerKey = ttsOwnerKey,
+                                                                title = "全文朗读",
+                                                                text = text,
+                                                                startOffset = 0,
+                                                                endOffset = text.length,
+                                                                markdown = false,
+                                                            )
+                                                        }
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("从光标处朗读") },
+                                                    enabled = hasEditTtsText,
+                                                    onClick = {
+                                                        ttsMenuExpanded = false
+                                                        val state = editorState
+                                                        if (state != null) {
+                                                            val text = state.text.toString()
+                                                            if (text.isNotBlank()) {
+                                                                val cursor = minOf(
+                                                                    state.selection.start,
+                                                                    state.selection.end,
+                                                                ).coerceIn(0, text.length)
+                                                                focusManager.clearFocus()
+                                                                keyboardController?.hide()
+                                                                viewModel.speakTts(
+                                                                    ownerKey = ttsOwnerKey,
+                                                                    title = "从光标处朗读",
+                                                                    text = text,
+                                                                    startOffset = cursor,
+                                                                    endOffset = text.length,
+                                                                    markdown = false,
+                                                                )
+                                                            }
+                                                        }
+                                                    },
+                                                )
+                                                if (fileTtsSpeaking) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("停止朗读") },
+                                                        onClick = {
+                                                            ttsMenuExpanded = false
+                                                            stopFileTts()
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
                                         TextButton(
                                             onClick = {
                                                 requestAction(PendingEditAction.SWITCH_TO_READ)
@@ -622,6 +937,92 @@ internal fun FileTextEditorScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            if (
+                mode == EditorMode.READ &&
+                !loading &&
+                error == null &&
+                ttsGestureMode != TextTtsGestureMode.NONE
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 3.dp,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when (ttsGestureMode) {
+                            TextTtsGestureMode.SELECT_RANGE -> {
+                                val range = ttsSelection
+                                val count = if (range != null && !range.collapsed) {
+                                    (range.max - range.min).coerceAtLeast(0)
+                                } else {
+                                    0
+                                }
+                                val hasSelection = range != null &&
+                                    !range.collapsed &&
+                                    range.min >= 0 &&
+                                    range.max <= content.length &&
+                                    content.substring(range.min, range.max).isNotBlank()
+                                Text(
+                                    text = if (count > 0) "已选 $count 字符" else "拖动选择要朗读的文字",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = {
+                                        val selected = ttsSelection
+                                        if (selected != null && !selected.collapsed) {
+                                            val start = selected.min.coerceIn(0, content.length)
+                                            val end = selected.max.coerceIn(start, content.length)
+                                            if (start < end && content.substring(start, end).isNotBlank()) {
+                                                ttsMenuExpanded = false
+                                                viewModel.speakTts(
+                                                    ownerKey = ttsOwnerKey,
+                                                    title = "朗读选中",
+                                                    text = content,
+                                                    startOffset = start,
+                                                    endOffset = end,
+                                                    markdown = false,
+                                                )
+                                                exitTtsGestureMode()
+                                            }
+                                        }
+                                    },
+                                    enabled = hasSelection,
+                                ) {
+                                    Text("朗读选中")
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                TextButton(onClick = { exitTtsGestureMode() }) {
+                                    Text("取消")
+                                }
+                            }
+
+                            TextTtsGestureMode.PICK_POSITION -> {
+                                Text(
+                                    text = "点击文本中的任意位置开始朗读",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { exitTtsGestureMode() }) {
+                                    Text("取消")
+                                }
+                            }
+
+                            TextTtsGestureMode.NONE -> Unit
                         }
                     }
                 }

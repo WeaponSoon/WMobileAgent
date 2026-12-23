@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -113,6 +114,8 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     val providerQuotas by viewModel.providerQuotas.collectAsStateWithLifecycle()
     val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
     val gitCredentials by viewModel.gitCredentials.collectAsStateWithLifecycle()
+    val ttsAutoReadAnswers by viewModel.ttsAutoReadAnswers.collectAsStateWithLifecycle()
+    val ttsModelState by viewModel.ttsModelState.collectAsStateWithLifecycle()
 
     DisposableEffect(Unit) {
         viewModel.setProviderQuotaVisible(true)
@@ -127,6 +130,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     var showWebFetchSettings by rememberSaveable { mutableStateOf(false) }
     var showBackgroundTasks by rememberSaveable { mutableStateOf(false) }
     var showGitCredentials by rememberSaveable { mutableStateOf(false) }
+    var showTtsSettings by rememberSaveable { mutableStateOf(false) }
     var showDefaultModelDialog by rememberSaveable { mutableStateOf(false) }
     var showFontScaleDialog by rememberSaveable { mutableStateOf(false) }
     var showMaxToolStepsDialog by rememberSaveable { mutableStateOf(false) }
@@ -138,7 +142,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
 
     BackHandler(
         enabled = editingProvider != null || showWebSearchSettings || showWebFetchSettings ||
-            showBackgroundTasks || showGitCredentials,
+            showBackgroundTasks || showGitCredentials || showTtsSettings,
     ) {
         when {
             editingProvider != null -> {
@@ -149,6 +153,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
             showWebFetchSettings -> showWebFetchSettings = false
             showBackgroundTasks -> showBackgroundTasks = false
             showGitCredentials -> showGitCredentials = false
+            showTtsSettings -> showTtsSettings = false
         }
     }
 
@@ -191,6 +196,11 @@ fun ProviderScreen(viewModel: AgentViewModel) {
         GitCredentialsScreen(
             viewModel = viewModel,
             onBack = { showGitCredentials = false },
+        )
+    } else if (showTtsSettings) {
+        TtsSettingsScreen(
+            viewModel = viewModel,
+            onBack = { showTtsSettings = false },
         )
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -247,6 +257,14 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     GitCredentialsCard(
                         credentials = gitCredentials,
                         onClick = { showGitCredentials = true },
+                    )
+                }
+                item {
+                    TtsSettingsCard(
+                        autoRead = ttsAutoReadAnswers,
+                        modelInstalled = ttsModelState.installed,
+                        downloading = ttsModelState.downloading,
+                        onClick = { showTtsSettings = true },
                     )
                 }
                 item { SettingsSectionTitle("网络服务") }
@@ -443,6 +461,56 @@ private fun SettingsSectionTitle(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun TtsSettingsCard(
+    autoRead: Boolean,
+    modelInstalled: Boolean,
+    downloading: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.VolumeUp,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "语音朗读",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "自动朗读：${if (autoRead) "开" else "关"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = when {
+                        downloading -> "模型下载中"
+                        modelInstalled -> "本地模型已下载"
+                        else -> "未下载本地模型 · 系统 TTS 回退"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
