@@ -590,6 +590,8 @@ class TtsManager(context: Context) {
                                 preparing = true,
                                 currentOffset = fallbackStart,
                                 progress = computeProgress(fallbackStart, rangeStart, rangeEnd),
+                                highlightStart = -1,
+                                highlightEnd = -1,
                             )
                         }
                         if (fallbackStart < rangeEnd) {
@@ -673,7 +675,7 @@ class TtsManager(context: Context) {
         rangeStart: Int,
         rangeEnd: Int,
     ) {
-        val chunks = TtsTextChunker.split(text, rangeStart, rangeEnd, LOCAL_CHUNK_CHARS)
+        val chunks = TtsTextChunker.splitSentences(text, rangeStart, rangeEnd, LOCAL_CHUNK_CHARS)
         if (chunks.isEmpty()) return
         val channel = Channel<LocalPipelineEvent>(capacity = 2)
         coroutineScope {
@@ -743,6 +745,8 @@ class TtsManager(context: Context) {
                                     engine = TtsEngineKind.LOCAL_MODEL,
                                     currentOffset = chunk.start,
                                     progress = computeProgress(chunk.start, rangeStart, rangeEnd),
+                                    highlightStart = chunk.sentenceStart,
+                                    highlightEnd = chunk.sentenceEnd,
                                 )
                             }
                             if (event.samples.isNotEmpty()) {
@@ -939,7 +943,7 @@ class TtsManager(context: Context) {
         rangeEnd: Int,
         startOffset: Int,
     ) {
-        val chunks = TtsTextChunker.split(text, startOffset, rangeEnd, SYSTEM_CHUNK_CHARS)
+        val chunks = TtsTextChunker.splitSentences(text, startOffset, rangeEnd, SYSTEM_CHUNK_CHARS)
         if (chunks.isEmpty()) return
         val tts = createTextToSpeech() ?: throw IOException("无法初始化系统 TTS")
         if (!isCurrentRequest(requestId)) {
@@ -1026,6 +1030,8 @@ class TtsManager(context: Context) {
                                 engine = TtsEngineKind.SYSTEM,
                                 currentOffset = chunk.start,
                                 progress = computeProgress(chunk.start, rangeStart, rangeEnd),
+                                highlightStart = chunk.sentenceStart,
+                                highlightEnd = chunk.sentenceEnd,
                             )
                         }
                     }
@@ -1045,6 +1051,8 @@ class TtsManager(context: Context) {
                                 engine = TtsEngineKind.SYSTEM,
                                 currentOffset = chunk.start,
                                 progress = computeProgress(chunk.start, rangeStart, rangeEnd),
+                                highlightStart = chunk.sentenceStart,
+                                highlightEnd = chunk.sentenceEnd,
                             )
                         }
                     }

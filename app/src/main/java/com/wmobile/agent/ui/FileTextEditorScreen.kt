@@ -71,20 +71,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -130,6 +130,22 @@ internal fun FileTextEditorScreen(
             .map { state -> state.active && state.ownerKey == ttsOwnerKey }
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = false)
+    val fileTtsSentence by remember(ttsOwnerKey) {
+        viewModel.ttsPlaybackState
+            .map { state ->
+                if (state.active &&
+                    state.ownerKey == ttsOwnerKey &&
+                    state.highlightStart >= 0 &&
+                    state.highlightEnd > state.highlightStart
+                ) {
+                    TextRange(state.highlightStart, state.highlightEnd)
+                } else {
+                    null
+                }
+            }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val density = LocalDensity.current
     val savedProgress = remember(fileKey) { viewModel.loadTextReadingProgress(item) }
     val scrollState = remember(fileKey) { ScrollState(0) }
     val focusRequester = remember(fileKey) { FocusRequester() }
@@ -156,6 +172,7 @@ internal fun FileTextEditorScreen(
     var ttsGestureMode by remember(fileKey) { mutableStateOf(TextTtsGestureMode.NONE) }
     var ttsSelection by remember(fileKey) { mutableStateOf<TextRange?>(null) }
     var ttsMenuExpanded by remember(fileKey) { mutableStateOf(false) }
+    var readContentHeight by remember(fileKey) { mutableIntStateOf(0) }
 
     fun exitTtsGestureMode() {
         ttsGestureMode = TextTtsGestureMode.NONE
@@ -466,22 +483,63 @@ internal fun FileTextEditorScreen(
     }
 
     val showChrome = mode == EditorMode.EDIT || chromeVisible || loading || error != null
-    val selectionHighlight = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-    val displayContent = remember(content, ttsGestureMode, ttsSelection, selectionHighlight) {
-        val range = ttsSelection
-        if (
+    val sentenceHighlightColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f)
+    val selectionHighlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+    val activeSentenceRange = fileTtsSentence?.takeIf {
+        mode == EditorMode.READ &&
+            !it.collapsed &&
+            it.min >= 0 &&
+            it.max <= content.length
+    }
+    val activeSelectionRange = ttsSelection?.takeIf {
+        mode == EditorMode.READ &&
             ttsGestureMode == TextTtsGestureMode.SELECT_RANGE &&
-            range != null &&
-            !range.collapsed &&
-            range.min >= 0 &&
-            range.max <= content.length
-        ) {
-            buildAnnotatedString {
-                append(content)
-                addStyle(SpanStyle(background = selectionHighlight), range.min, range.max)
+            !it.collapsed &&
+            it.min >= 0 &&
+            it.max <= content.length
+    }
+    val currentLayout = textLayout
+    val highlightTextModifier = Modifier.drawBehind {
+        val layout = currentLayout ?: return@drawBehind
+        val maxLength = layout.layoutInput.text.length
+        val sentence = activeSentenceRange
+        if (sentence != null) {
+            val start = sentence.min.coerceIn(0, maxLength)
+            val end = sentence.max.coerceIn(start, maxLength)
+            if (end > start) {
+                drawPath(layout.getPathForRange(start, end), sentenceHighlightColor)
             }
-        } else {
-            AnnotatedString(content)
+        }
+        val selection = activeSelectionRange
+        if (selection != null) {
+            val start = selection.min.coerceIn(0, maxLength)
+            val end = selection.max.coerceIn(start, maxLength)
+            if (end > start) {
+                drawPath(layout.getPathForRange(start, end), selectionHighlightColor)
+            }
+        }
+    }
+    LaunchedEffect(mode, ttsGestureMode, activeSentenceRange, currentLayout, readContentHeight, fileKey) {
+        if (mode != EditorMode.READ || ttsGestureMode != TextTtsGestureMode.NONE) {
+            return@LaunchedEffect
+        }
+        val range = activeSentenceRange ?: return@LaunchedEffect
+        val layout = currentLayout ?: return@LaunchedEffect
+        if (readContentHeight <= 0) return@LaunchedEffect
+        val textLength = layout.layoutInput.text.length
+        val start = range.min.coerceIn(0, textLength)
+        val endOffset = (range.max - 1).coerceAtLeast(start).coerceIn(0, textLength)
+        val startLine = layout.getLineForOffset(start)
+        val endLine = layout.getLineForOffset(endOffset)
+        val top = layout.getLineTop(startLine).toInt()
+        val bottom = layout.getLineBottom(endLine).toInt()
+        val verticalPaddingPx = with(density) { 32.dp.roundToPx() }
+        val viewportHeight = (readContentHeight - verticalPaddingPx).coerceAtLeast(1)
+        val viewTop = scrollState.value
+        val viewBottom = viewTop + viewportHeight
+        if (top < viewTop || bottom > viewBottom) {
+            val target = (top - viewportHeight / 3).coerceIn(0, scrollState.maxValue)
+            scrollState.animateScrollTo(target)
         }
     }
     val editInsets = WindowInsets.systemBars
@@ -554,6 +612,7 @@ internal fun FileTextEditorScreen(
                             .fillMaxSize()
                             .background(MaterialTheme.colorScheme.background)
                             .windowInsetsPadding(WindowInsets.displayCutout)
+                            .onSizeChanged { readContentHeight = it.height }
                             .then(
                                 if (!inTtsGestureMode) {
                                     Modifier.pointerInput(fileKey) {
@@ -577,7 +636,8 @@ internal fun FileTextEditorScreen(
                                     style = textStyle,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .verticalScroll(scrollState),
+                                        .verticalScroll(scrollState)
+                                        .then(highlightTextModifier),
                                     onTextLayout = { textLayout = it },
                                 )
                             }
@@ -644,6 +704,7 @@ internal fun FileTextEditorScreen(
                                                         }
                                                         if (startOffset in 0 until content.length) {
                                                             ttsMenuExpanded = false
+                                                            chromeVisible = false
                                                             viewModel.speakTts(
                                                                 ownerKey = ttsOwnerKey,
                                                                 title = "从指定位置朗读",
@@ -663,11 +724,12 @@ internal fun FileTextEditorScreen(
                                     },
                             ) {
                                 Text(
-                                    text = displayContent,
+                                    text = content,
                                     style = textStyle,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .verticalScroll(scrollState, enabled = false),
+                                        .verticalScroll(scrollState, enabled = false)
+                                        .then(highlightTextModifier),
                                     onTextLayout = { textLayout = it },
                                 )
                             }
@@ -783,6 +845,7 @@ internal fun FileTextEditorScreen(
                                                 onClick = {
                                                     ttsMenuExpanded = false
                                                     exitTtsGestureMode()
+                                                    chromeVisible = false
                                                     viewModel.speakTts(
                                                         ownerKey = ttsOwnerKey,
                                                         title = "全文朗读",
@@ -989,6 +1052,7 @@ internal fun FileTextEditorScreen(
                                             val end = selected.max.coerceIn(start, content.length)
                                             if (start < end && content.substring(start, end).isNotBlank()) {
                                                 ttsMenuExpanded = false
+                                                chromeVisible = false
                                                 viewModel.speakTts(
                                                     ownerKey = ttsOwnerKey,
                                                     title = "朗读选中",

@@ -156,6 +156,65 @@ class TtsTextChunkerTest {
     }
 
     @Test
+    fun splitSentencesGroupsChunksBySentenceAndKeepsOffsets() {
+        val text = "第一句。第二句！\n第三句？他说：“第四句。”最后一句"
+        val chunks = TtsTextChunker.splitSentences(text, 0, text.length, maxChars = 120)
+        assertEquals(5, chunks.size)
+        assertEquals("第一句。", chunks[0].text)
+        assertEquals("第二句！", chunks[1].text)
+        assertEquals("第三句？", chunks[2].text)
+        assertEquals("他说：“第四句。”", chunks[3].text)
+        assertEquals("最后一句", chunks[4].text)
+        for (chunk in chunks) {
+            assertEquals(chunk.start, chunk.sentenceStart)
+            assertEquals(chunk.end, chunk.sentenceEnd)
+            assertEquals(chunk.text, text.substring(chunk.start, chunk.end))
+        }
+        assertEquals(text.indexOf("他说"), chunks[3].sentenceStart)
+        assertEquals(text.indexOf("最后一句"), chunks[4].sentenceStart)
+    }
+
+    @Test
+    fun splitSentencesSplitsLongSentenceButSharesHighlightRange() {
+        val longSentence = "这是一个非常长的句子".repeat(8) + "，后面还有内容。"
+        val text = "前一句。" + longSentence + "后一句。"
+        val sentenceStart = text.indexOf(longSentence)
+        val sentenceEnd = sentenceStart + longSentence.length
+        val chunks = TtsTextChunker.splitSentences(text, 0, text.length, maxChars = 30)
+        assertTrue(chunks.size > 3)
+        val longChunks = chunks.filter { it.sentenceStart == sentenceStart }
+        assertTrue(longChunks.size > 1)
+        for (chunk in longChunks) {
+            assertEquals(sentenceEnd, chunk.sentenceEnd)
+            assertTrue(chunk.end - chunk.start <= 30)
+            assertEquals(chunk.text, text.substring(chunk.start, chunk.end))
+        }
+        assertEquals(sentenceStart, longChunks.first().sentenceStart)
+        assertTrue(longChunks.last().end <= sentenceEnd)
+        assertEquals("前一句。", chunks.first().text)
+        assertEquals("后一句。", chunks.last().text)
+    }
+
+    @Test
+    fun splitSentencesRespectsDecimalAndSubRange() {
+        val text = "圆周率约等于 3.14 左右。下一句！"
+        val chunks = TtsTextChunker.splitSentences(text, 0, text.length, maxChars = 120)
+        assertEquals(2, chunks.size)
+        assertEquals("圆周率约等于 3.14 左右。", chunks[0].text)
+        assertEquals(0, chunks[0].sentenceStart)
+        assertEquals(text.indexOf("下一句"), chunks[1].start)
+        assertEquals("下一句！", chunks[1].text)
+
+        val subStart = text.indexOf("下一句")
+        val subEnd = text.length - 1
+        val subChunks = TtsTextChunker.splitSentences(text, subStart, subEnd, maxChars = 2)
+        assertTrue(subChunks.isNotEmpty())
+        assertEquals(subStart, subChunks.first().sentenceStart)
+        assertEquals("下一句", subChunks.joinToString("") { it.text })
+        assertTrue(subChunks.all { it.sentenceStart == subStart && it.sentenceEnd == subEnd })
+    }
+
+    @Test
     fun markdownToSpeechCleansCommonMarkup() {
         val source = """
             # 标题

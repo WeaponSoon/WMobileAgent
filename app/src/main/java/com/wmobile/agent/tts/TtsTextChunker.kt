@@ -4,6 +4,8 @@ data class TtsChunk(
     val text: String,
     val start: Int,
     val end: Int,
+    val sentenceStart: Int = start,
+    val sentenceEnd: Int = end,
 )
 
 /**
@@ -13,6 +15,8 @@ data class TtsChunk(
 object TtsTextChunker {
     private const val PRIMARY_BREAKS = "。！？!?；;.\n"
     private const val SECONDARY_BREAKS = "，,、：: \t\r"
+    private const val SENTENCE_TERMINATORS = "。！？!?；;"
+    private const val SENTENCE_CLOSERS = "\"'”’」』）)]}】》〉"
 
     fun split(
         text: String,
@@ -73,6 +77,126 @@ object TtsTextChunker {
                 splitAt = safeEnd(text, cursor, cursor + 1, rangeEnd).coerceAtLeast(cursor + 1)
             }
             cursor = splitAt.coerceAtMost(rangeEnd)
+        }
+        return chunks
+    }
+
+    /**
+     * 以句子为单位切分（同时保证单块不超过 maxChars）：
+     * - 句末标点（。！？!?；;、换行以及后接空白/结尾的英文句点）作为句子边界；
+     * - 超长句子会再拆成多个合成块，但这些块共享同一个 sentenceStart/sentenceEnd，
+     *   因此 UI 可以按完整句子高亮，而不是按 120/300 字符的合成块高亮。
+     */
+    fun splitSentences(
+        text: String,
+        startOffset: Int = 0,
+        endOffset: Int = text.length,
+        maxChars: Int = 120,
+    ): List<TtsChunk> {
+        if (text.isEmpty()) return emptyList()
+        val limit = maxChars.coerceAtLeast(2)
+        var rangeStart = startOffset.coerceIn(0, text.length)
+        var rangeEnd = endOffset.coerceIn(0, text.length)
+        if (rangeStart >= rangeEnd) return emptyList()
+        if (rangeStart > 0 && text[rangeStart].isLowSurrogate() && text[rangeStart - 1].isHighSurrogate()) {
+            rangeStart += 1
+        }
+        if (rangeEnd < text.length &&
+            text[rangeEnd - 1].isHighSurrogate() && text[rangeEnd].isLowSurrogate()
+        ) {
+            rangeEnd -= 1
+        }
+        if (rangeStart >= rangeEnd) return emptyList()
+
+        val chunks = ArrayList<TtsChunk>()
+        var cursor = rangeStart
+        while (cursor < rangeEnd) {
+            var sentenceStart = cursor
+            while (sentenceStart < rangeEnd && text[sentenceStart].isWhitespace()) {
+                sentenceStart++
+            }
+            if (sentenceStart >= rangeEnd) break
+
+            var scan = sentenceStart
+            while (scan < rangeEnd) {
+                val ch = text[scan]
+                scan++
+                val terminator = when {
+                    ch in SENTENCE_TERMINATORS -> true
+                    ch == '\n' || ch == '\r' -> true
+                    ch == '.' -> {
+                        val next = if (scan < rangeEnd) text[scan] else null
+                        next == null ||
+                            next.isWhitespace() ||
+                            next in SENTENCE_CLOSERS ||
+                            next in SENTENCE_TERMINATORS
+                    }
+                    else -> false
+                }
+                if (terminator) {
+                    while (scan < rangeEnd) {
+                        val next = text[scan]
+                        if (next in SENTENCE_TERMINATORS || next in SENTENCE_CLOSERS) {
+                            scan++
+                        } else {
+                            break
+                        }
+                    }
+                    break
+                }
+            }
+
+            var sentenceEnd = scan
+            while (sentenceEnd > sentenceStart && text[sentenceEnd - 1].isWhitespace()) {
+                sentenceEnd--
+            }
+            if (sentenceEnd > sentenceStart) {
+                var chunkCursor = sentenceStart
+                while (chunkCursor < sentenceEnd) {
+                    var chunkStart = chunkCursor
+                    while (chunkStart < sentenceEnd && text[chunkStart].isWhitespace()) {
+                        chunkStart++
+                    }
+                    if (chunkStart >= sentenceEnd) break
+                    var chunkEnd: Int
+                    if (sentenceEnd - chunkStart <= limit) {
+                        chunkEnd = sentenceEnd
+                    } else {
+                        val maxEnd = safeEnd(
+                            text = text,
+                            chunkStart = chunkStart,
+                            candidate = minOf(chunkStart + limit, sentenceEnd),
+                            rangeEnd = sentenceEnd,
+                        )
+                        chunkEnd = if (maxEnd >= sentenceEnd) {
+                            sentenceEnd
+                        } else {
+                            findBreakPoint(text, chunkStart, maxEnd)
+                        }
+                        while (chunkEnd > chunkStart && text[chunkEnd - 1].isWhitespace()) {
+                            chunkEnd--
+                        }
+                    }
+                    if (chunkEnd > chunkStart) {
+                        chunks.add(
+                            TtsChunk(
+                                text = text.substring(chunkStart, chunkEnd),
+                                start = chunkStart,
+                                end = chunkEnd,
+                                sentenceStart = sentenceStart,
+                                sentenceEnd = sentenceEnd,
+                            ),
+                        )
+                    }
+                    if (chunkEnd <= chunkCursor) {
+                        chunkCursor = safeEnd(text, chunkStart, chunkStart + 1, sentenceEnd)
+                            .coerceAtLeast(chunkCursor + 1)
+                    } else {
+                        chunkCursor = chunkEnd
+                    }
+                }
+            }
+            cursor = if (scan > cursor) scan else cursor + 1
         }
         return chunks
     }

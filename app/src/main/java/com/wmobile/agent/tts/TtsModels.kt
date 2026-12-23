@@ -12,6 +12,8 @@ data class TtsPlaybackState(
     val currentOffset: Int = 0,
     val rangeStart: Int = 0,
     val rangeEnd: Int = 0,
+    val highlightStart: Int = -1,
+    val highlightEnd: Int = -1,
 )
 
 data class TtsModelState(
