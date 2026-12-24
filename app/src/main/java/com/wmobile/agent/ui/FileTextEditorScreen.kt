@@ -44,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -58,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -96,6 +98,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wmobile.agent.data.TextReadingProgress
+import com.wmobile.agent.preview.TextPreviewPolicy
 import com.wmobile.agent.tts.TtsOwnerKeys
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -105,7 +108,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-private enum class EditorMode { READ, EDIT }
+private enum class EditorMode { READ, EDIT, PREVIEW }
 
 private enum class PendingEditAction { CLOSE, SWITCH_TO_READ }
 
@@ -153,6 +156,10 @@ internal fun FileTextEditorScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val activity = remember(context) { context.findActivity() }
+    val browserSession by viewModel.fileBrowserSession.collectAsStateWithLifecycle()
+    val previewDescriptor = remember(item.name, item.mimeType) {
+        TextPreviewPolicy.detect(item.name, item.mimeType)
+    }
 
     var content by remember(fileKey) { mutableStateOf("") }
     var original by remember(fileKey) { mutableStateOf("") }
@@ -302,6 +309,24 @@ internal fun FileTextEditorScreen(
         )
         textLayout = null
         mode = EditorMode.EDIT
+    }
+
+    fun switchToPreviewNow() {
+        if (loading || error != null || saving) return
+        stopFileTts()
+        exitTtsGestureMode()
+        ttsMenuExpanded = false
+        persistProgress()
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        textLayout = null
+        mode = EditorMode.PREVIEW
+    }
+
+    fun exitPreviewToRead() {
+        if (mode != EditorMode.PREVIEW) return
+        textLayout = null
+        mode = EditorMode.READ
     }
 
     fun saveEdit(afterSave: (() -> Unit)? = null) {
@@ -463,6 +488,8 @@ internal fun FileTextEditorScreen(
     BackHandler {
         if (ttsGestureMode != TextTtsGestureMode.NONE) {
             exitTtsGestureMode()
+        } else if (mode == EditorMode.PREVIEW) {
+            exitPreviewToRead()
         } else {
             requestAction(PendingEditAction.CLOSE)
         }
@@ -476,13 +503,18 @@ internal fun FileTextEditorScreen(
     val subtitle = when {
         loading -> "加载中…"
         error != null -> "无法加载"
+        mode == EditorMode.PREVIEW -> "预览模式 · ${previewDescriptor.label}"
         mode == EditorMode.READ -> "阅读模式 · $readPercent% · ${content.length} 字符"
         saving -> "编辑模式 · 保存中…"
         dirty -> "编辑模式 · 已修改 · 未保存"
         else -> "编辑模式 · 已保存"
     }
 
-    val showChrome = mode == EditorMode.EDIT || chromeVisible || loading || error != null
+    val showChrome = mode == EditorMode.EDIT ||
+        mode == EditorMode.PREVIEW ||
+        chromeVisible ||
+        loading ||
+        error != null
     val sentenceHighlightColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f)
     val selectionHighlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
     val activeSentenceRange = fileTtsSentence?.takeIf {
@@ -737,6 +769,32 @@ internal fun FileTextEditorScreen(
                     }
                 }
 
+                mode == EditorMode.PREVIEW -> {
+                    val workspace = browserSession?.workspace
+                    val markdownLinkHandler = remember(viewModel, context, workspace) {
+                        { url: String -> viewModel.openMarkdownLink(context, url, workspace) }
+                    }
+                    CompositionLocalProvider(LocalMarkdownLinkHandler provides markdownLinkHandler) {
+                        TextPreviewPane(
+                            descriptor = previewDescriptor,
+                            content = content,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                                .windowInsetsPadding(WindowInsets.displayCutout)
+                                .windowInsetsPadding(
+                                    WindowInsets.statusBars.only(WindowInsetsSides.Top),
+                                )
+                                .padding(top = EditorTopBarHeight)
+                                .windowInsetsPadding(
+                                    WindowInsets.systemBars.only(
+                                        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
+                                    ),
+                                ),
+                        )
+                    }
+                }
+
                 else -> {
                     val editor = editorState
                     if (editor != null) {
@@ -790,6 +848,8 @@ internal fun FileTextEditorScreen(
                                 onClick = {
                                     if (ttsGestureMode != TextTtsGestureMode.NONE) {
                                         exitTtsGestureMode()
+                                    } else if (mode == EditorMode.PREVIEW) {
+                                        exitPreviewToRead()
                                     } else {
                                         requestAction(PendingEditAction.CLOSE)
                                     }
@@ -824,7 +884,8 @@ internal fun FileTextEditorScreen(
                                 )
                             }
                             if (!loading && error == null) {
-                                if (mode == EditorMode.READ) {
+                                when (mode) {
+                                    EditorMode.READ -> {
                                     Box {
                                         IconButton(
                                             onClick = { ttsMenuExpanded = true },
@@ -887,6 +948,15 @@ internal fun FileTextEditorScreen(
                                             }
                                         }
                                     }
+                                    IconButton(
+                                        onClick = { switchToPreviewNow() },
+                                        enabled = !saving,
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Visibility,
+                                            contentDescription = "预览",
+                                        )
+                                    }
                                     TextButton(
                                         onClick = { switchToEditMode() },
                                         enabled = !saving,
@@ -899,7 +969,18 @@ internal fun FileTextEditorScreen(
                                         Spacer(Modifier.width(4.dp))
                                         Text("编辑")
                                     }
-                                } else {
+                                    }
+
+                                    EditorMode.PREVIEW -> {
+                                        TextButton(
+                                            onClick = { exitPreviewToRead() },
+                                            enabled = !saving,
+                                        ) {
+                                            Text("阅读")
+                                        }
+                                    }
+
+                                    EditorMode.EDIT -> {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         val editorForTts = editorState
                                         val hasEditTtsText = editorForTts?.text?.isNotBlank() == true
@@ -997,6 +1078,7 @@ internal fun FileTextEditorScreen(
                                             }
                                             Text(if (saving) "保存中…" else "保存")
                                         }
+                                    }
                                     }
                                 }
                             }
