@@ -66,3 +66,10 @@ The runtime version marker is stored in `NativeRuntime.RUNTIME_VERSION`;
 bump it whenever `python_runtime.zip`, `pyext_manifest.json`,
 `deps_manifest.json` or the bundled Python helper scripts change so installed
 devices re-extract the runtime on app update.
+
+Symbolic links under `files/native-runtime` use absolute targets in
+`nativeLibraryDir`, whose `/data/app/~~<hash>/.../lib/arm64` path changes on
+every app update. `NativeRuntime` re-reads the manifests and repairs any
+missing or stale links against the current `nativeLibraryDir` on first use in
+each process, so Python extensions and Git helpers keep working after an
+in-place upgrade without clearing app data or re-extracting the runtime.

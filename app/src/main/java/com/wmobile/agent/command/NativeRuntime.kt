@@ -81,6 +81,8 @@ class NativeRuntime private constructor(context: Context) {
                 if (needsInstall) {
                     installPython()
                     marker.writeText(RUNTIME_VERSION)
+                } else {
+                    repairPythonSymlinks()
                 }
                 val env = buildPythonEnvironment()
                 PythonRuntime(
@@ -104,6 +106,8 @@ class NativeRuntime private constructor(context: Context) {
                 if (needsInstall) {
                     installGit()
                     marker.writeText(RUNTIME_VERSION)
+                } else {
+                    repairGitSymlinks()
                 }
                 val env = buildGitEnvironment()
                 GitRuntime(
@@ -194,6 +198,68 @@ class NativeRuntime private constructor(context: Context) {
             File(nativeDir, "libnative_git.so"),
         )
         Log.i(TAG, "Git runtime installed: $symlinkCount helper links")
+    }
+
+    /**
+     * 应用升级后 nativeLibraryDir 的安装哈希路径会变化，旧版本创建的绝对符号链接会全部悬空。
+     * 这里按当前 nativeLibraryDir 校验并重建链接，避免误走完整解压或出现 `No module named '_socket'`。
+     */
+    private fun repairPythonSymlinks() {
+        var repaired = 0
+        val pyextManifest = readJsonAsset("$ASSET_DIR/pyext_manifest.json")
+        val pyextKeys = pyextManifest.keys()
+        while (pyextKeys.hasNext()) {
+            val rel = pyextKeys.next()
+            val target = File(nativeDir, pyextManifest.getString(rel))
+            if (ensureSymlink(File(pythonRootDir, rel), target)) repaired++
+        }
+
+        val depsManifest = readJsonAsset("$ASSET_DIR/deps_manifest.json")
+        val libPythonName = depsManifest.optString("libpython3.14.so", "")
+            .ifBlank { throw IllegalStateException("缺少 libpython3.14.so 映射") }
+        if (ensureSymlink(File(pythonLibDir, "libpython3.14.so"), File(nativeDir, libPythonName))) repaired++
+        if (ensureSymlink(File(pythonBinDir, "ffmpeg"), File(nativeDir, "libnative_ffmpeg.so"))) repaired++
+        if (ensureSymlink(File(pythonBinDir, "ffprobe"), File(nativeDir, "libnative_ffprobe.so"))) repaired++
+
+        if (repaired > 0) {
+            Log.i(TAG, "Python runtime symlinks repaired: $repaired")
+        }
+    }
+
+    private fun repairGitSymlinks() {
+        var repaired = 0
+        val gitExecManifest = readJsonAsset("$ASSET_DIR/git_exec_manifest.json")
+        val keys = gitExecManifest.keys()
+        while (keys.hasNext()) {
+            val name = keys.next()
+            val target = File(nativeDir, gitExecManifest.getString(name))
+            if (ensureSymlink(File(gitExecDir, name), target)) repaired++
+        }
+        if (ensureSymlink(File(gitBinDir, "git"), File(nativeDir, "libnative_git.so"))) repaired++
+
+        if (repaired > 0) {
+            Log.i(TAG, "Git runtime symlinks repaired: $repaired")
+        }
+    }
+
+    private fun ensureSymlink(link: File, target: File): Boolean {
+        val path = link.toPath()
+        val existingTarget = if (Files.isSymbolicLink(path)) {
+            runCatching { Os.readlink(link.absolutePath) }.getOrNull()
+        } else {
+            null
+        }
+        if (!NativeRuntimeLinks.needsRelink(existingTarget, target.absolutePath, target.exists())) {
+            return false
+        }
+        if (!target.exists()) {
+            throw IllegalStateException("运行时原生库缺失：${target.absolutePath}")
+        }
+        createSymlink(link, target)
+        if (!link.exists()) {
+            throw IllegalStateException("创建符号链接失败：${link.absolutePath} -> ${target.absolutePath}")
+        }
+        return true
     }
 
     private fun buildPythonEnvironment(): Map<String, String> {
@@ -324,5 +390,12 @@ class NativeRuntime private constructor(context: Context) {
                 instance ?: NativeRuntime(context).also { instance = it }
             }
         }
+    }
+}
+
+internal object NativeRuntimeLinks {
+    fun needsRelink(actualTarget: String?, expectedTarget: String, targetExists: Boolean): Boolean {
+        if (!targetExists) return true
+        return actualTarget != expectedTarget
     }
 }
