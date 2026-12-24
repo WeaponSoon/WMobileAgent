@@ -243,15 +243,16 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
         )
     }
 
+    var showRemoteControl by rememberSaveable { mutableStateOf(false) }
     val showingShare = incomingShare != null
-    BackHandler(enabled = showingShare) {
+    BackHandler(enabled = showingShare && !showRemoteControl) {
         viewModel.cancelIncomingShare()
     }
     val inChat = !showingShare && selectedTab == 0 && selectedSessionId != null
-    BackHandler(enabled = !showingShare && inChat) {
+    BackHandler(enabled = !showingShare && !showRemoteControl && inChat) {
         viewModel.selectSession(null)
     }
-    BackHandler(enabled = !showingShare && !inChat && selectedTab != 0) {
+    BackHandler(enabled = !showingShare && !showRemoteControl && !inChat && selectedTab != 0) {
         selectedTab = 0
     }
     Box(modifier = Modifier.fillMaxSize()) {
@@ -261,7 +262,7 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
                 WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal,
             ),
             bottomBar = {
-                if (!showingShare && !inChat) {
+                if (!showingShare && !inChat && !showRemoteControl) {
                     NavigationBar {
                         NavigationBarItem(
                             selected = selectedTab == 0,
@@ -294,7 +295,10 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
                     ShareReceiveScreen(viewModel = viewModel)
                 } else {
                     when (selectedTab) {
-                        0 -> SessionScreen(viewModel = viewModel)
+                        0 -> SessionScreen(
+                            viewModel = viewModel,
+                            onOpenRemote = { showRemoteControl = true },
+                        )
                         1 -> WorkspaceScreen(viewModel = viewModel)
                         2 -> ProviderScreen(viewModel = viewModel)
                     }
@@ -309,6 +313,10 @@ private fun AgentAppContent(viewModel: AgentViewModel) {
                 request = editorRequest,
                 onClose = { viewModel.closeFileTextEditor() },
             )
+        }
+
+        if (showRemoteControl) {
+            RemoteControlScreen(onClose = { showRemoteControl = false })
         }
 
         TtsPlaybackOverlay(viewModel)

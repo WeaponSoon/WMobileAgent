@@ -28,10 +28,14 @@ import com.wmobile.agent.browser.PlaywrightBrowserEngine
 import com.wmobile.agent.browser.WebRenderMode
 import com.wmobile.agent.browser.WebRenderRequest
 import com.wmobile.agent.browser.WebRenderResult
+import com.wmobile.agent.domain.validateRemoteDeviceId
+import com.wmobile.agent.domain.validateRemoteRelayUrl
+import com.wmobile.agent.remote.RemoteHostClient
 import com.wmobile.agent.ui.AgentDesktopApp
 import com.wmobile.agent.ui.AppState
 import com.wmobile.agent.ui.FileDialogs
 import com.wmobile.agent.ui.MainScreen
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
 import java.awt.Desktop
 import java.awt.Dimension
@@ -55,6 +59,11 @@ fun main(args: Array<String>) {
 
     if (args.contains("--browser-self-test")) {
         runBrowserSelfTest()
+        return
+    }
+
+    if (args.contains("--remote-host")) {
+        runRemoteHostCli(args.toList())
         return
     }
 
@@ -219,6 +228,60 @@ fun main(args: Array<String>) {
             Box {
                 AgentDesktopApp(state)
             }
+        }
+    }
+}
+
+/**
+ * 无界面远程宿主模式：使用与桌面端相同的数据目录运行 Agent，主动外连中继服务器，
+ * 供手机通过中继操作。日志输出到标准输出，Ctrl+C 退出。
+ * 用法：WMobileAgent --remote-host --relay-url http://127.0.0.1:8787 --remote-token <token> --device-id pc
+ */
+private fun runRemoteHostCli(args: List<String>) {
+    fun option(name: String): String? =
+        args.firstOrNull { it.startsWith("$name=") }?.substringAfter("=")
+            ?: args.indexOf(name).takeIf { it >= 0 && it + 1 < args.size }?.let { args[it + 1] }
+
+    val relayUrl = (option("--relay-url") ?: System.getenv("WMOBILE_RELAY_URL") ?: "").trim()
+    val token = (option("--remote-token") ?: System.getenv("WMOBILE_RELAY_TOKEN") ?: "").trim()
+    val deviceId = (option("--device-id") ?: System.getenv("WMOBILE_DEVICE_ID") ?: "pc").trim().ifEmpty { "pc" }
+    val urlError = validateRemoteRelayUrl(relayUrl)
+    if (urlError != null) {
+        System.err.println("remote.host 参数错误：$urlError")
+        exitProcess(2)
+    }
+    validateRemoteDeviceId(deviceId)?.let { error ->
+        System.err.println("remote.host 参数错误：$error")
+        exitProcess(2)
+    }
+    if (token.isEmpty()) {
+        System.err.println("remote.host 参数错误：请通过 --remote-token 或 WMOBILE_RELAY_TOKEN 提供访问令牌")
+        exitProcess(2)
+    }
+
+    val container = AppContainer()
+    runBlocking { runCatching { container.repository.ensureDefaults() } }
+    val client = RemoteHostClient(
+        relayUrl = relayUrl,
+        token = token,
+        deviceId = deviceId,
+        repository = container.repository,
+        sessionManager = container.sessionManager,
+        scope = container.scope,
+        defaultModelIdProvider = { container.settingsStore.settings.value.defaultModelId },
+        deviceName = "WMobileAgent Desktop",
+    )
+    val hook = Thread({
+        runCatching { client.stop() }
+        runCatching { container.shutdownBlocking() }
+    }, "wmobile-remote-host-shutdown")
+    runCatching { Runtime.getRuntime().addShutdownHook(hook) }
+    println("remote.host starting relay=$relayUrl device=$deviceId")
+    println("remote.web phone-url=$relayUrl/")
+    client.start()
+    runBlocking {
+        client.status.collect { status ->
+            println("remote.host phase=${status.phase}${status.message?.let { " message=$it" } ?: ""}")
         }
     }
 }

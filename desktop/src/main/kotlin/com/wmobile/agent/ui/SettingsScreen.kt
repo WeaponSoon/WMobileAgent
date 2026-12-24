@@ -61,9 +61,15 @@ import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.ProviderQuotaData
 import com.wmobile.agent.domain.ProviderQuotaKind
 import com.wmobile.agent.domain.ProviderQuotaResult
+import com.wmobile.agent.domain.RemoteConfigStatus
 import com.wmobile.agent.domain.ToolStepLimit
 import com.wmobile.agent.domain.WebFetchConfigStatus
 import com.wmobile.agent.domain.WebSearchConfigStatus
+import com.wmobile.agent.domain.normalizeRemoteRelayUrl
+import com.wmobile.agent.domain.validateRemoteDeviceId
+import com.wmobile.agent.domain.validateRemoteRelayUrl
+import com.wmobile.agent.remote.RemoteHostPhase
+import com.wmobile.agent.remote.RemoteHostStatus
 import java.nio.file.Path
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -97,6 +103,8 @@ fun SettingsScreen(state: AppState) {
     val browserStatus by state.browserStatus.collectAsState()
     val browserStatusLoading by state.browserStatusLoading.collectAsState()
     val browserInstalling by state.browserInstalling.collectAsState()
+    val remoteConfigStatus by state.remoteConfig.collectAsState()
+    val remoteHostStatus by state.remoteHostStatus.collectAsState()
 
     var editingProvider by remember { mutableStateOf<ProviderConfig?>(null) }
     var creatingProvider by remember { mutableStateOf(false) }
@@ -176,7 +184,12 @@ fun SettingsScreen(state: AppState) {
                         browserStatusLoading = browserStatusLoading,
                         browserInstalling = browserInstalling,
                     )
-                    SettingsTab.GENERAL -> GeneralTab(state = state, settings = settings)
+                    SettingsTab.GENERAL -> GeneralTab(
+                        state = state,
+                        settings = settings,
+                        remoteConfigStatus = remoteConfigStatus,
+                        remoteHostStatus = remoteHostStatus,
+                    )
                     SettingsTab.DATA -> DataTab(
                         state = state,
                         settings = settings,
@@ -723,7 +736,161 @@ private fun WebConfigCard(
 }
 
 @Composable
-private fun GeneralTab(state: AppState, settings: AppSettings) {
+private fun RemoteControlSection(
+    state: AppState,
+    status: RemoteConfigStatus,
+    hostStatus: RemoteHostStatus,
+) {
+    val initialUrl = when (status) {
+        RemoteConfigStatus.NotConfigured -> ""
+        is RemoteConfigStatus.Ready -> status.config.relayUrl
+        is RemoteConfigStatus.DecryptionFailed -> status.relayUrl
+    }
+    val initialDevice = when (status) {
+        RemoteConfigStatus.NotConfigured -> "pc"
+        is RemoteConfigStatus.Ready -> status.config.deviceId
+        is RemoteConfigStatus.DecryptionFailed -> status.deviceId
+    }
+    val initialToken = when (status) {
+        RemoteConfigStatus.NotConfigured -> ""
+        is RemoteConfigStatus.Ready -> status.config.token
+        is RemoteConfigStatus.DecryptionFailed -> ""
+    }
+    val initialEnabled = when (status) {
+        RemoteConfigStatus.NotConfigured -> false
+        is RemoteConfigStatus.Ready -> status.config.enabled
+        is RemoteConfigStatus.DecryptionFailed -> status.enabled
+    }
+    val keyError = (status as? RemoteConfigStatus.DecryptionFailed)?.message
+    var relayUrl by remember(initialUrl, initialDevice, initialToken, initialEnabled, keyError) { mutableStateOf(initialUrl) }
+    var deviceId by remember(initialUrl, initialDevice, initialToken, initialEnabled, keyError) { mutableStateOf(initialDevice) }
+    var token by remember(initialUrl, initialDevice, initialToken, initialEnabled, keyError) { mutableStateOf(initialToken) }
+    var enabled by remember(initialUrl, initialDevice, initialToken, initialEnabled, keyError) { mutableStateOf(initialEnabled) }
+    var showToken by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
+
+    SectionCard(
+        title = "远程控制（手机操作本机 Agent）",
+        subtitle = "启用后本机主动外连中继服务器；手机浏览器打开中继地址即可查看会话、发消息与停止运行。所有模型调用、文件与工具逻辑仍在本机执行。",
+    ) {
+        keyError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(6.dp))
+        }
+        OutlinedTextField(
+            value = relayUrl,
+            onValueChange = { relayUrl = it },
+            label = { Text("中继服务器地址") },
+            placeholder = { Text("例如 http://127.0.0.1:8787 或 https://relay.example.com") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = deviceId,
+                onValueChange = { deviceId = it },
+                label = { Text("设备 ID（手机连接时填写）") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Column(horizontalAlignment = Alignment.End) {
+                Text("启用远程控制", style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(2.dp))
+                Switch(checked = enabled, onCheckedChange = { enabled = it })
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = token,
+            onValueChange = { token = it },
+            label = { Text("访问令牌（与中继服务器 --token 相同）") },
+            singleLine = true,
+            visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("显示访问令牌", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+            Switch(checked = showToken, onCheckedChange = { showToken = it })
+        }
+        localError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                val url = relayUrl.trim()
+                val device = deviceId.trim().ifEmpty { "pc" }
+                val secret = token.trim()
+                val error = when {
+                    enabled && url.isBlank() -> "请输入中继服务器地址"
+                    url.isNotBlank() -> validateRemoteRelayUrl(url)
+                    else -> null
+                } ?: validateRemoteDeviceId(device)
+                    ?: if (enabled && secret.isEmpty()) "请输入访问令牌" else null
+                if (error != null) {
+                    localError = error
+                } else {
+                    localError = null
+                    state.saveRemoteConfig(url, device, secret, enabled)
+                }
+            }) { Text("保存并应用") }
+            val phaseLabel = when (hostStatus.phase) {
+                RemoteHostPhase.DISCONNECTED -> "未连接"
+                RemoteHostPhase.CONNECTING -> "连接中"
+                RemoteHostPhase.CONNECTED -> "已连接"
+                RemoteHostPhase.RECONNECTING -> "重连中"
+                RemoteHostPhase.ERROR -> "连接错误"
+            }
+            val pillColors = when (hostStatus.phase) {
+                RemoteHostPhase.CONNECTED -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+                RemoteHostPhase.ERROR -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+                else -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            StatusPill(phaseLabel, containerColor = pillColors.first, contentColor = pillColors.second)
+            hostStatus.message?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        val savedConfig = (status as? RemoteConfigStatus.Ready)?.config
+        if (savedConfig != null && savedConfig.enabled && hostStatus.phase == RemoteHostPhase.CONNECTED) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    Text(
+                        "手机访问地址：${normalizeRemoteRelayUrl(savedConfig.relayUrl)}/",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        "在手机浏览器打开上述地址，输入访问令牌与设备 ID“${savedConfig.deviceId}”。公网使用请通过 HTTPS 反向代理暴露中继。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "访问令牌使用 AES-256-GCM 加密保存；中继服务器只转发 JSON 消息，不保存会话内容、API Key 或本机文件。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun GeneralTab(
+    state: AppState,
+    settings: AppSettings,
+    remoteConfigStatus: RemoteConfigStatus,
+    remoteHostStatus: RemoteHostStatus,
+) {
     SectionCard(title = "外观", subtitle = "主题与字体缩放立即生效，并自动保存。") {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             DropdownSelector(
@@ -789,6 +956,12 @@ private fun GeneralTab(state: AppState, settings: AppSettings) {
             }) { Text("保存指令") }
         }
     }
+
+    RemoteControlSection(
+        state = state,
+        status = remoteConfigStatus,
+        hostStatus = remoteHostStatus,
+    )
 
     SectionCard(title = "后台运行与通知", subtitle = "桌面端特性：关闭窗口后可继续运行 AI 会话与后台任务。") {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -867,8 +1040,8 @@ private fun DataTab(
         Spacer(Modifier.height(8.dp))
         Text(
             "存储结构：state.json（工作区/会话/供应商/模型）、messages/<sessionId>.json（消息）、settings.json（偏好）、" +
-                "web_fetch_config.json / web_search_config.json（加密 Key）、attachments/（附件副本）、cache/（渲染缓存）。" +
-                "API Key 使用 AES-256-GCM 加密，主密钥优先保存于 macOS 钥匙串。",
+                "web_fetch_config.json / web_search_config.json / remote_config.json（加密 Key 与访问令牌）、attachments/（附件副本）、cache/（渲染缓存）。" +
+                "API Key 与远程控制访问令牌使用 AES-256-GCM 加密，主密钥优先保存于 macOS 钥匙串。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

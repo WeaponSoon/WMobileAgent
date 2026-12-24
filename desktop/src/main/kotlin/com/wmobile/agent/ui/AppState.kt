@@ -26,8 +26,14 @@ import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.ProviderQuotaKind
 import com.wmobile.agent.domain.ProviderQuotaResult
 import com.wmobile.agent.domain.ProviderTemplates
+import com.wmobile.agent.domain.DEFAULT_REMOTE_DEVICE_ID
+import com.wmobile.agent.domain.RemoteConfig
+import com.wmobile.agent.domain.RemoteConfigStatus
 import com.wmobile.agent.domain.Session
 import com.wmobile.agent.domain.ToolStepLimit
+import com.wmobile.agent.domain.normalizeRemoteRelayUrl
+import com.wmobile.agent.domain.validateRemoteDeviceId
+import com.wmobile.agent.domain.validateRemoteRelayUrl
 import com.wmobile.agent.domain.UserMessageDraft
 import com.wmobile.agent.domain.WebFetchConfigStatus
 import com.wmobile.agent.domain.WebSearchConfigStatus
@@ -35,6 +41,9 @@ import com.wmobile.agent.domain.Workspace
 import com.wmobile.agent.domain.isValidHttpUrl
 import com.wmobile.agent.network.WebFetchCallResult
 import com.wmobile.agent.network.WebSearchCallResult
+import com.wmobile.agent.remote.RemoteHostClient
+import com.wmobile.agent.remote.RemoteHostPhase
+import com.wmobile.agent.remote.RemoteHostStatus
 import com.wmobile.agent.runtime.ContextUsageSnapshot
 import com.wmobile.agent.runtime.TitleGenerationEvent
 import com.wmobile.agent.web.DirectoryWebRoot
@@ -248,6 +257,12 @@ class AppState(val container: AppContainer) {
         .stateIn(scope, SharingStarted.Eagerly, WebSearchConfigStatus.NotConfigured)
     val webFetchConfig: StateFlow<WebFetchConfigStatus> = container.fetchConfigStore.observeConfig()
         .stateIn(scope, SharingStarted.Eagerly, WebFetchConfigStatus.NotConfigured)
+    val remoteConfig: StateFlow<RemoteConfigStatus> = container.remoteConfigStore.observeConfig()
+        .stateIn(scope, SharingStarted.Eagerly, RemoteConfigStatus.NotConfigured)
+    private val _remoteHostStatus = MutableStateFlow(RemoteHostStatus(RemoteHostPhase.DISCONNECTED))
+    val remoteHostStatus: StateFlow<RemoteHostStatus> = _remoteHostStatus.asStateFlow()
+    private var remoteHostClient: RemoteHostClient? = null
+    private var remoteStatusJob: Job? = null
     private val _webSearchTestState = MutableStateFlow<WebTestState>(WebTestState.Idle)
     val webSearchTestState: StateFlow<WebTestState> = _webSearchTestState.asStateFlow()
     private val _webFetchTestState = MutableStateFlow<WebTestState>(WebTestState.Idle)
@@ -301,6 +316,68 @@ class AppState(val container: AppContainer) {
                 }
             }
         }
+        scope.launch {
+            val status = container.remoteConfigStore.getConfigStatus()
+            if (status is RemoteConfigStatus.Ready && status.config.enabled) {
+                startRemoteHost(status.config)
+            }
+        }
+    }
+
+    fun saveRemoteConfig(relayUrl: String, deviceId: String, token: String, enabled: Boolean) {
+        scope.launch {
+            try {
+                val normalizedUrl = normalizeRemoteRelayUrl(relayUrl)
+                val normalizedDevice = deviceId.trim().ifEmpty { DEFAULT_REMOTE_DEVICE_ID }
+                val normalizedToken = token.trim()
+                if (enabled || normalizedUrl.isNotEmpty()) {
+                    validateRemoteRelayUrl(normalizedUrl)?.let { throw IllegalArgumentException(it) }
+                }
+                validateRemoteDeviceId(normalizedDevice)?.let { throw IllegalArgumentException(it) }
+                if (enabled && normalizedToken.isEmpty()) {
+                    throw IllegalArgumentException("启用远程控制前请填写访问令牌")
+                }
+                container.remoteConfigStore.saveConfig(normalizedUrl, normalizedDevice, normalizedToken, enabled)
+                val saved = container.remoteConfigStore.getConfigStatus()
+                if (enabled && saved is RemoteConfigStatus.Ready) {
+                    startRemoteHost(saved.config)
+                    toast("已保存远程控制配置，正在连接中继")
+                } else {
+                    stopRemoteHost()
+                    toast("已保存远程控制配置（未启用）")
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                toast("保存远程控制配置失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    private fun startRemoteHost(config: RemoteConfig) {
+        stopRemoteHost()
+        val client = RemoteHostClient(
+            relayUrl = config.relayUrl,
+            token = config.token,
+            deviceId = config.deviceId,
+            repository = repository,
+            sessionManager = sessionManager,
+            scope = scope,
+            defaultModelIdProvider = { settingsStore.settings.value.defaultModelId },
+        )
+        remoteHostClient = client
+        remoteStatusJob = scope.launch {
+            client.status.collect { _remoteHostStatus.value = it }
+        }
+        client.start()
+        _remoteHostStatus.value = client.status.value
+    }
+
+    private fun stopRemoteHost() {
+        remoteStatusJob?.cancel()
+        remoteStatusJob = null
+        remoteHostClient?.stop()
+        remoteHostClient = null
+        _remoteHostStatus.value = RemoteHostStatus(RemoteHostPhase.DISCONNECTED)
     }
 
     private suspend fun restoreInitialSelections() {
@@ -1414,6 +1491,13 @@ class AppState(val container: AppContainer) {
                 settingsStore.reload()
                 container.fetchConfigStore.reload()
                 container.searchConfigStore.reload()
+                container.remoteConfigStore.reload()
+                val restoredRemote = container.remoteConfigStore.getConfigStatus()
+                if (restoredRemote is RemoteConfigStatus.Ready && restoredRemote.config.enabled) {
+                    startRemoteHost(restoredRemote.config)
+                } else {
+                    stopRemoteHost()
+                }
                 _selectedSessionId.value = null
                 _selectedWorkspaceId.value = null
                 browserLoadToken++
@@ -1667,6 +1751,7 @@ class AppState(val container: AppContainer) {
     // region Shutdown
 
     fun shutdown() {
+        stopRemoteHost()
         stopWebServerInternal()
         container.shutdownBlocking()
     }

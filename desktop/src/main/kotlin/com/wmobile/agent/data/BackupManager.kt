@@ -21,6 +21,7 @@ class BackupManager(
         "settings.json",
         "web_fetch_config.json",
         "web_search_config.json",
+        "remote_config.json",
     )
     private val allowedDirs = setOf("messages", "attachments")
 

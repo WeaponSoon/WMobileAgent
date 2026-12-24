@@ -10,6 +10,7 @@ import com.wmobile.agent.data.AesGcmSecretCipher
 import com.wmobile.agent.data.AppPaths
 import com.wmobile.agent.data.BackupManager
 import com.wmobile.agent.data.JsonAgentRepository
+import com.wmobile.agent.data.JsonRemoteConfigStore
 import com.wmobile.agent.data.JsonWebFetchConfigStore
 import com.wmobile.agent.data.JsonWebSearchConfigStore
 import com.wmobile.agent.data.SettingsStore
@@ -45,6 +46,7 @@ class AppContainer(
     val settingsStore: SettingsStore = SettingsStore(paths)
     val fetchConfigStore: JsonWebFetchConfigStore = JsonWebFetchConfigStore(paths, cipher)
     val searchConfigStore: JsonWebSearchConfigStore = JsonWebSearchConfigStore(paths, cipher)
+    val remoteConfigStore: JsonRemoteConfigStore = JsonRemoteConfigStore(paths, cipher)
     val backupManager: BackupManager = BackupManager(paths)
     val fileService: WorkspaceFileService = WorkspaceFileService()
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

@@ -13,6 +13,7 @@ WMobileAgent 是一款面向 Android 的本地 AI Agent 应用：在手机上管
 - 会话管理：自动生成标题、上下文压缩、按完整一轮对话分支、修改用户消息、多会话并行运行
 - 支持全局/工作区 `AGENTS.md` 规则、工具步骤上限、后台任务完成后自动续跑会话
 - 可接收系统分享面板发来的文件，保存到工作区或添加到会话输入区
+- 远程控制：电脑端主动外连中继服务器，手机端 WMobileAgent 保留全部本地功能，并在会话页新增“远程电脑”入口，可查看电脑会话、新建会话、发送消息与停止运行；同时提供浏览器 Web 控制端。全部模型与工具逻辑仍执行在电脑本地
 
 ### 内置工具
 
@@ -84,6 +85,7 @@ export ANDROID_HOME=/path/to/android-sdk
 app/                  Android 应用
 desktop/              macOS 桌面移植版（详见 desktop/README.md）
 tools/native-runtime/ 内置原生运行时构建说明与启动器/鉴权辅助 C 源码
+tools/remote-relay/   远程控制中继服务器与手机 Web 控制端（Python 标准库实现）
 docs/                 Cefrium 集成方案及第三方许可证文本
 THIRD_PARTY_NOTICES.txt 第三方组件与许可声明
 ```

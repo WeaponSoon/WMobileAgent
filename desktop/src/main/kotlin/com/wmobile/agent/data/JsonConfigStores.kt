@@ -1,11 +1,15 @@
 package com.wmobile.agent.data
 
+import com.wmobile.agent.domain.RemoteConfig
+import com.wmobile.agent.domain.RemoteConfigStatus
+import com.wmobile.agent.domain.RemoteConfigStore
 import com.wmobile.agent.domain.WebFetchConfig
 import com.wmobile.agent.domain.WebFetchConfigStatus
 import com.wmobile.agent.domain.WebFetchConfigStore
 import com.wmobile.agent.domain.WebSearchConfig
 import com.wmobile.agent.domain.WebSearchConfigStatus
 import com.wmobile.agent.domain.WebSearchConfigStore
+import com.wmobile.agent.domain.DEFAULT_REMOTE_DEVICE_ID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,6 +78,70 @@ class JsonWebFetchConfigStore(
             enabled = stored.enabled,
             message = "网页获取 API Key 读取失败：${e.message ?: "解密失败"}。" +
                 "请前往“设置 → 网页与浏览器（网页获取）”重新填写 API Key。",
+        )
+    }
+
+    internal fun reload() {
+        _status.value = loadStatus()
+    }
+}
+
+@Serializable
+private data class StoredRemoteConfig(
+    val relayUrl: String = "",
+    val deviceId: String = DEFAULT_REMOTE_DEVICE_ID,
+    val encryptedToken: String = "",
+    val enabled: Boolean = false,
+)
+
+class JsonRemoteConfigStore(
+    private val paths: AppPaths,
+    private val cipher: SecretCipher = AesGcmSecretCipher.default(paths.dataDir),
+) : RemoteConfigStore {
+    private val json = Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
+    private val _status = MutableStateFlow(loadStatus())
+
+    override fun observeConfig(): Flow<RemoteConfigStatus> = _status.asStateFlow()
+
+    override suspend fun getConfigStatus(): RemoteConfigStatus = _status.value
+
+    override suspend fun saveConfig(relayUrl: String, deviceId: String, token: String, enabled: Boolean) {
+        val stored = StoredRemoteConfig(
+            relayUrl = relayUrl.trim().trimEnd('/'),
+            deviceId = deviceId.trim().ifEmpty { DEFAULT_REMOTE_DEVICE_ID },
+            encryptedToken = cipher.encrypt(token.trim()),
+            enabled = enabled,
+        )
+        AtomicFiles.writeText(paths.remoteConfigFile, json.encodeToString(stored))
+        _status.value = decode(stored)
+    }
+
+    private fun loadStatus(): RemoteConfigStatus {
+        val raw = AtomicFiles.readTextOrNull(paths.remoteConfigFile) ?: return RemoteConfigStatus.NotConfigured
+        val stored = runCatching { json.decodeFromString<StoredRemoteConfig>(raw) }.getOrNull()
+            ?: return RemoteConfigStatus.NotConfigured
+        return decode(stored)
+    }
+
+    private fun decode(stored: StoredRemoteConfig): RemoteConfigStatus = try {
+        RemoteConfigStatus.Ready(
+            RemoteConfig(
+                relayUrl = stored.relayUrl,
+                deviceId = stored.deviceId.ifBlank { DEFAULT_REMOTE_DEVICE_ID },
+                token = cipher.decrypt(stored.encryptedToken),
+                enabled = stored.enabled,
+            ),
+        )
+    } catch (e: Exception) {
+        RemoteConfigStatus.DecryptionFailed(
+            relayUrl = stored.relayUrl,
+            deviceId = stored.deviceId.ifBlank { DEFAULT_REMOTE_DEVICE_ID },
+            enabled = stored.enabled,
+            message = "远程控制访问令牌读取失败：${e.message ?: "解密失败"}。" +
+                "请前往“设置 → 工具与通用（远程控制）”重新填写访问令牌。",
         )
     }
 

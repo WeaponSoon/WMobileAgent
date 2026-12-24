@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AlertDialog
@@ -59,7 +60,10 @@ import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SessionScreen(viewModel: AgentViewModel) {
+fun SessionScreen(
+    viewModel: AgentViewModel,
+    onOpenRemote: () -> Unit = {},
+) {
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val workspaces by viewModel.workspaces.collectAsStateWithLifecycle()
     val models by viewModel.models.collectAsStateWithLifecycle()
@@ -100,6 +104,9 @@ fun SessionScreen(viewModel: AgentViewModel) {
                 }
             },
             actions = {
+                IconButton(onClick = onOpenRemote) {
+                    Icon(Icons.Default.Devices, contentDescription = "远程电脑")
+                }
                 IconButton(onClick = { showCreateDialog = true }) {
                     Icon(Icons.Default.Add, contentDescription = "新建会话")
                 }
