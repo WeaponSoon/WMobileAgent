@@ -88,6 +88,8 @@ docs/                 Cefrium 集成方案及第三方许可证文本
 THIRD_PARTY_NOTICES.txt 第三方组件与许可声明
 ```
 
-## 第三方组件与许可
+## 许可
 
-项目使用 Cefrium/Chromium（LGPL-3.0-or-later）、sherpa-onnx（Apache-2.0）、MeloTTS 模型（MIT）、Termux Python/Git/FFmpeg 及若干 Python 包与 Jetpack/Compose 等第三方组件。详细许可与来源见 [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt) 及 `app/src/main/assets/licenses/`。
+本项目采用 [MIT License](LICENSE) 开源。
+
+项目使用 Cefrium/Chromium（LGPL-3.0-or-later）、sherpa-onnx（Apache-2.0）、MeloTTS 模型（MIT）、Termux Python/Git/FFmpeg 及若干 Python 包与 Jetpack/Compose 等第三方组件，这些组件仍遵循其各自许可。详细许可与来源见 [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt) 及 `app/src/main/assets/licenses/`。
