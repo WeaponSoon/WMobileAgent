@@ -29,8 +29,10 @@ Mac model_host.js（主动外连中继，不需要 Mac 公网端口）
 | `model_relay_server.py` | Python 标准库中继服务器，支持 client/host 双令牌和密文长轮询队列 |
 | `model_host.js` | Node.js Mac 宿主守护进程（仅使用内置模块，无 npm 依赖） |
 | `run-model-host.sh` | macOS LaunchAgent 包装脚本：启动并看护 oMLX，再运行模型宿主 |
+| `local_openai_proxy.py` | 单文件 Python 本地 OpenAI 兼容代理，供任意 harness 通过标准 OpenAI 协议接入端到端模型中转 |
 | `test_model_relay.py` | 中继服务器标准库单元测试 |
 | `test_model_host.js` | 加密、宿主、流式 SSE、取消、错误密钥的端到端测试 |
+| `test_local_openai_proxy.py` | 本地代理单测与接入真实中继/宿主/模拟模型的端到端测试 |
 
 ## 端到端加密协议（`wmobile-model-e2e-v1`）
 
@@ -196,6 +198,55 @@ https://relay.example.com:18789 {
 
 `run-model-host.sh` 会先执行 `~/.omlx/start-server.sh` 拉起 oMLX（若已在运行则直接复用），每 30 秒检查一次 `omlx-server` 进程，丢失时自动重启；同时保持 `model_host.js` 运行。
 
+## 本机任意 harness 接入（`local_openai_proxy.py`）
+
+除了 Android WMobileAgent 外，任意支持标准 OpenAI 协议的 harness（OpenAI SDK、Cline、Roo、OpenCode 等）都可通过一个独立 Python 脚本接入同一链路。该脚本在运行 harness 的机器上启动本地回环 HTTP 服务，把 harness 发来的标准 OpenAI 请求加密后经中继转发给 Mac 模型宿主，再把解密后的 JSON / SSE 流式返回给 harness。
+
+### 首次启动（引导式）
+
+```bash
+python3 tools/model-relay/local_openai_proxy.py
+```
+
+首次启动或配置文件不存在/不完整时会依次提示输入：
+
+1. 中继服务器地址（例如 `https://43.139.27.70:18789`）
+2. 中继客户端令牌（输入不回显）
+3. 端到端密钥（32 字节 Base64URL，输入不回显）
+
+随后脚本自动生成并保存本地 harness API Key，写入 `~/.config/wmobile-model-local-proxy/config.json`（目录 700、文件 600），启动本地服务并输出：
+
+```text
+模型提供商地址 (Base URL): http://127.0.0.1:18090/v1
+模型列表地址 (Models URL): http://127.0.0.1:18090/v1/models
+API Key: sk-wmobile-local-xxxxxxxx...
+```
+
+把这三项填入 harness 即可。后续再次启动直接复用已保存配置，不再询问；需要重新引导可删除配置文件或使用：
+
+```bash
+python3 tools/model-relay/local_openai_proxy.py --reset
+```
+
+常用参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `--config <path>` | 指定配置文件路径（默认 `~/.config/wmobile-model-local-proxy/config.json`） |
+| `--port <port>` | 覆盖本地监听端口（默认 `18090`） |
+| `--host <host>` | 覆盖本地监听地址（默认 `127.0.0.1`，建议保持回环） |
+| `--device-id <id>` | 覆盖中继设备 ID（默认 `pc`） |
+| `--reset` | 忽略并删除已保存配置，重新进行引导输入 |
+
+### 支持接口与行为
+
+- `GET /v1/models`：经端到端加密向 Mac 宿主获取真实模型列表
+- `POST /v1/chat/completions`：兼容流式 SSE 与非流式；`messages`、`tools`、`reasoning` 等请求体原样透传
+- 本地 API Key 只用于校验 harness 请求，不会发给中继或 Mac；中继客户端令牌和端到端密钥只保存在本地代理配置文件中
+- harness 断开/取消时，本地代理会发送加密 `cancel` 控制帧通知 Mac 中止生成
+- 默认只监听 `127.0.0.1`；请求/响应内容与密钥均不写入日志
+- 单文件 Python 3 脚本，默认只依赖标准库（内置纯 Python AES-256-GCM）；若本机已安装 `cryptography` 会自动用其加速
+
 ## Android 端配置
 
 在 WMobileAgent 的“模型供应商”编辑页：
@@ -215,6 +266,7 @@ https://relay.example.com:18789 {
 
 ```bash
 python3 -m unittest -v tools/model-relay/test_model_relay.py
+python3 -m unittest -v tools/model-relay/test_local_openai_proxy.py
 /opt/homebrew/bin/node --test tools/model-relay/test_model_host.js
 ```
 

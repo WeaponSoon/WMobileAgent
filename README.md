@@ -61,6 +61,7 @@ WMobileAgent 是一款面向 Android 的本地 AI Agent 应用：在手机上管
 - **语音**：集成 `sherpa-onnx` AAR，本地 VITS 模型分句/分块合成，单线程有界预取并通过 `AudioTrack` 流式播放，句子级高亮区间回传至文本视图。
 - **远程控制与端到端加密**：`tools/remote-relay/` 使用 Python 标准库提供 HTTP 长轮询转发；桌面端与 Android/Web 客户端采用 HKDF-SHA256 派生上下行独立密钥 + AES-256-GCM 加密信封、AAD 绑定设备/方向/序号、防重放与自动分片，中继只转发密文；Android 端支持扫描电脑端配对二维码。
 - **本地模型中转（端到端加密）**：Android 端模型供应商可开启“端到端加密中转”，通过 `tools/model-relay/` 将加密的 OpenAI 请求经公网中继转发给 Mac 上的模型宿主（如 oMLX），由 Mac 本地解密、注入本地模型 API Key 并流式转发 SSE；中继仅转发密文，无法看到提示词、回复或本地 API Key；Mac 宿主只允许访问白名单模型接口。
+- **本地 OpenAI 代理脚本**：`tools/model-relay/local_openai_proxy.py` 可在运行任意 OpenAI 兼容 harness 的机器上启动本地回环代理，首次启动引导输入中继地址、客户端令牌与端到端密钥，输出本地模型提供商地址、模型列表地址和 API Key；harness 的标准 OpenAI 请求/SSE 流式响应透明经端到端加密中继转发到 Mac 模型宿主。
 - **构建工具链**：Kotlin 2.5.0、AGP 9.4.1、Gradle 9.7.1、compileSdk 37、minSdk 29，JDK 25 + Android SDK 37；APK 仅打包 `arm64-v8a`。
 
 ## 构建与测试
@@ -88,7 +89,7 @@ app/                  Android 应用
 desktop/              macOS 桌面移植版（详见 desktop/README.md）
 tools/native-runtime/ 内置原生运行时构建说明与启动器/鉴权辅助 C 源码
 tools/remote-relay/   远程控制中继服务器与手机 Web 控制端（Python 标准库实现）
-tools/model-relay/    本地模型中转服务器、Mac 模型宿主守护进程与端到端加密测试（Node.js/Python 标准库实现）
+tools/model-relay/    本地模型中转服务器、Mac 模型宿主、任意 harness 用本地 OpenAI 代理与端到端加密测试（Python/Node.js 标准库实现）
 docs/                 Cefrium 集成方案及第三方许可证文本
 THIRD_PARTY_NOTICES.txt 第三方组件与许可声明
 ```
