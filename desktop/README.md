@@ -72,7 +72,8 @@ messages/<sessionId>.json  每个会话的消息记录
 settings.json              主题、字体、工具步数上限、自定义指令、无头浏览器默认视口等
 web_fetch_config.json      DeepSeek 网页获取配置（API Key 加密）
 web_search_config.json     DeepSeek 网页搜索配置（API Key 加密）
-remote_config.json         远程控制中继地址、设备 ID 与访问令牌（令牌加密）
+remote_config.json         远程控制中继地址、设备 ID、访问令牌与端到端密钥（均加密）
+remote_e2e_state.json      端到端加密防重放序号（非敏感状态）
 attachments/<sessionId>/   会话图片附件副本
 cache/                     页面截图等临时缓存
 backups/                   导出的备份与恢复前自动生成的安全备份
@@ -85,17 +86,17 @@ browser-debug-profile/     H5 调试 Chromium 持久 Profile
 所有会话、模型、工具与文件逻辑都运行在本机桌面端，手机只作为轻量交互界面：
 
 1. 在云服务器或本机部署 `tools/remote-relay/relay_server.py`（仅依赖 Python 3 标准库，部署与 HTTPS 反代说明见该目录 README），启动时指定访问令牌与端口。
-2. 桌面端打开“设置 → 工具与通用 → 远程控制”，填写中继地址（如 `https://relay.example.com`）、设备 ID（默认 `pc`）与访问令牌并启用。桌面端会主动外连中继，无需公网 IP 或端口映射；访问令牌使用 AES-256-GCM 加密保存。
-3. 手机端可使用 WMobileAgent Android 应用：原有本地会话/工作区/设置等全部功能保持不变，在会话列表右上角点击“远程电脑”进入远程操作页面，填写中继地址、设备 ID 与访问令牌后即可浏览本机会话、新建会话、查看消息与工具结果、发送消息和停止运行。也可以直接用手机浏览器打开中继地址，输入相同的访问令牌与设备 ID 使用 Web 控制端。
+2. 桌面端打开“设置 → 工具与通用 → 远程控制”，填写中继地址（如 `https://relay.example.com`）、设备 ID（默认 `pc`）与访问令牌，点击“生成密钥”生成 256 位端到端密钥并启用。桌面端会主动外连中继，无需公网 IP 或端口映射；访问令牌与端到端密钥使用 AES-256-GCM 加密保存。
+3. 手机端可使用 WMobileAgent Android 应用：原有本地会话/工作区/设置等全部功能保持不变，在会话列表右上角点击“远程电脑”，点击“扫描二维码”扫描电脑端“显示配对二维码”即可自动填入中继地址、令牌与端到端密钥（也可手动输入）后连接使用。也可以使用手机浏览器打开中继地址（需 HTTPS 或 localhost，以满足 WebCrypto 安全上下文），输入相同的访问令牌、设备 ID 与端到端密钥（显示相同的密钥指纹）使用 Web 控制端。
 
 也可以无界面运行本机远程宿主（与桌面端共用数据目录）：
 
 ```bash
-./gradlew -p desktop run --args="--remote-host --relay-url https://relay.example.com --remote-token <token> --device-id pc"
-# 或设置环境变量 WMOBILE_RELAY_URL / WMOBILE_RELAY_TOKEN / WMOBILE_DEVICE_ID
+./gradlew -p desktop run --args="--remote-host --relay-url https://relay.example.com --remote-token <token> --remote-e2e-key <E2E_KEY> --device-id pc"
+# 或设置环境变量 WMOBILE_RELAY_URL / WMOBILE_RELAY_TOKEN / WMOBILE_REMOTE_E2E_KEY / WMOBILE_DEVICE_ID
 ```
 
-所有逻辑仍在本机执行；中继只转发 JSON 消息，不保存会话内容、API Key 或本机文件。
+所有逻辑仍在本机执行；上下行业务消息均使用 AES-256-GCM 端到端加密（HKDF-SHA256 派生双向密钥、防重放、分片），中继只转发加密信封，不保存或读取会话内容、API Key 或本机文件。
 
 ## 相对 Android 版的主要变化
 

@@ -30,6 +30,7 @@ import com.wmobile.agent.browser.WebRenderRequest
 import com.wmobile.agent.browser.WebRenderResult
 import com.wmobile.agent.domain.validateRemoteDeviceId
 import com.wmobile.agent.domain.validateRemoteRelayUrl
+import com.wmobile.agent.remote.RemoteE2E
 import com.wmobile.agent.remote.RemoteHostClient
 import com.wmobile.agent.ui.AgentDesktopApp
 import com.wmobile.agent.ui.AppState
@@ -244,6 +245,7 @@ private fun runRemoteHostCli(args: List<String>) {
 
     val relayUrl = (option("--relay-url") ?: System.getenv("WMOBILE_RELAY_URL") ?: "").trim()
     val token = (option("--remote-token") ?: System.getenv("WMOBILE_RELAY_TOKEN") ?: "").trim()
+    val e2eKey = RemoteE2E.normalizeKey(option("--remote-e2e-key") ?: System.getenv("WMOBILE_REMOTE_E2E_KEY") ?: "")
     val deviceId = (option("--device-id") ?: System.getenv("WMOBILE_DEVICE_ID") ?: "pc").trim().ifEmpty { "pc" }
     val urlError = validateRemoteRelayUrl(relayUrl)
     if (urlError != null) {
@@ -258,6 +260,14 @@ private fun runRemoteHostCli(args: List<String>) {
         System.err.println("remote.host 参数错误：请通过 --remote-token 或 WMOBILE_RELAY_TOKEN 提供访问令牌")
         exitProcess(2)
     }
+    if (e2eKey.isEmpty()) {
+        System.err.println("remote.host 参数错误：请通过 --remote-e2e-key 或 WMOBILE_REMOTE_E2E_KEY 提供端到端密钥")
+        exitProcess(2)
+    }
+    RemoteE2E.validateKey(e2eKey)?.let { error ->
+        System.err.println("remote.host 参数错误：$error")
+        exitProcess(2)
+    }
 
     val container = AppContainer()
     runBlocking { runCatching { container.repository.ensureDefaults() } }
@@ -265,6 +275,8 @@ private fun runRemoteHostCli(args: List<String>) {
         relayUrl = relayUrl,
         token = token,
         deviceId = deviceId,
+        e2eKey = e2eKey,
+        e2eStateStore = container.remoteE2EStateStore,
         repository = container.repository,
         sessionManager = container.sessionManager,
         scope = container.scope,

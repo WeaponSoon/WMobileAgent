@@ -372,17 +372,21 @@ class RemoteHostControllerTest {
         val store = JsonRemoteConfigStore(paths, cipher)
         assertTrue(store.getConfigStatus() is RemoteConfigStatus.NotConfigured)
 
-        store.saveConfig(" https://relay.example.com/ ", " pc ", "secret-token-123", true)
+        val testE2eKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        store.saveConfig(" https://relay.example.com/ ", " pc ", "secret-token-123", testE2eKey, true)
         val raw = java.nio.file.Files.readString(paths.remoteConfigFile)
         assertFalse(raw.contains("secret-token-123"))
+        assertFalse(raw.contains(testE2eKey))
         val status = store.getConfigStatus() as RemoteConfigStatus.Ready
         assertEquals("https://relay.example.com", status.config.relayUrl)
         assertEquals("pc", status.config.deviceId)
         assertEquals("secret-token-123", status.config.token)
+        assertEquals(testE2eKey, status.config.e2eKey)
         assertTrue(status.config.enabled)
 
         val reloaded = JsonRemoteConfigStore(paths, cipher).getConfigStatus() as RemoteConfigStatus.Ready
         assertEquals("secret-token-123", reloaded.config.token)
+        assertEquals(testE2eKey, reloaded.config.e2eKey)
 
         assertEquals("https://relay.example.com", normalizeRemoteRelayUrl(" https://relay.example.com/ "))
         assertNull(validateRemoteRelayUrl("https://relay.example.com"))

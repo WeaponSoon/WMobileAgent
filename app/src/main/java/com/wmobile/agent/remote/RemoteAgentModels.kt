@@ -17,6 +17,7 @@ data class RemoteRelayConfig(
     val relayUrl: String = "",
     val deviceId: String = REMOTE_DEFAULT_DEVICE_ID,
     val token: String = "",
+    val e2eKey: String = "",
 )
 
 fun normalizeRemoteRelayUrl(raw: String): String = raw.trim().trimEnd('/')

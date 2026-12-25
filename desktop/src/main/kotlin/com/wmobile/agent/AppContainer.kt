@@ -19,6 +19,7 @@ import com.wmobile.agent.network.DefaultModelGateway
 import com.wmobile.agent.network.DefaultProviderQuotaService
 import com.wmobile.agent.network.DeepSeekWebFetchService
 import com.wmobile.agent.network.DeepSeekWebSearchService
+import com.wmobile.agent.remote.RemoteE2EStateStore
 import com.wmobile.agent.runtime.DefaultSessionManager
 import com.wmobile.agent.runtime.SessionManager
 import com.wmobile.agent.tools.DefaultToolExecutor
@@ -47,6 +48,7 @@ class AppContainer(
     val fetchConfigStore: JsonWebFetchConfigStore = JsonWebFetchConfigStore(paths, cipher)
     val searchConfigStore: JsonWebSearchConfigStore = JsonWebSearchConfigStore(paths, cipher)
     val remoteConfigStore: JsonRemoteConfigStore = JsonRemoteConfigStore(paths, cipher)
+    val remoteE2EStateStore: RemoteE2EStateStore = RemoteE2EStateStore(paths.remoteE2EStateFile)
     val backupManager: BackupManager = BackupManager(paths)
     val fileService: WorkspaceFileService = WorkspaceFileService()
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

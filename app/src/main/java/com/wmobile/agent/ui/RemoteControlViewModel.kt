@@ -7,9 +7,14 @@ import androidx.lifecycle.viewModelScope
 import com.wmobile.agent.data.ApiKeyCipher
 import com.wmobile.agent.remote.REMOTE_DEFAULT_DEVICE_ID
 import com.wmobile.agent.remote.RemoteAgentProtocol
+import com.wmobile.agent.remote.RemoteE2E
+import com.wmobile.agent.remote.RemoteE2EKeyMismatchException
+import com.wmobile.agent.remote.RemoteE2ERequiredException
 import com.wmobile.agent.remote.RemoteMessageItem
 import com.wmobile.agent.remote.RemoteMetaData
 import com.wmobile.agent.remote.RemoteModelItem
+import com.wmobile.agent.remote.RemotePhoneDecryptResult
+import com.wmobile.agent.remote.RemotePhoneE2ECodec
 import com.wmobile.agent.remote.RemotePollResponse
 import com.wmobile.agent.remote.RemoteRelayClient
 import com.wmobile.agent.remote.RemoteRelayConfig
@@ -83,20 +88,25 @@ class RemoteControlViewModel(application: Application) : AndroidViewModel(applic
     val uiState: StateFlow<RemoteControlUiState> = _uiState.asStateFlow()
 
     private var client: RemoteRelayClient? = null
+    private var e2eCodec: RemotePhoneE2ECodec? = null
     private var pollJob: Job? = null
     private var resyncJob: Job? = null
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JsonObject>>()
     private val requestCounter = AtomicLong(0)
+    private val e2eSeqLock = Any()
 
     init {
         val url = prefs.getString(KEY_RELAY_URL, "").orEmpty()
         val device = prefs.getString(KEY_DEVICE_ID, REMOTE_DEFAULT_DEVICE_ID).orEmpty().ifBlank { REMOTE_DEFAULT_DEVICE_ID }
         val encryptedToken = prefs.getString(KEY_ENCRYPTED_TOKEN, "").orEmpty()
         val token = if (encryptedToken.isBlank()) "" else runCatching { cipher.decrypt(encryptedToken) }.getOrElse { "" }
-        val config = RemoteRelayConfig(url, device, token)
+        val encryptedE2eKey = prefs.getString(KEY_ENCRYPTED_E2E_KEY, "").orEmpty()
+        val e2eKey = if (encryptedE2eKey.isBlank()) "" else runCatching { cipher.decrypt(encryptedE2eKey) }.getOrElse { "" }
+        val config = RemoteRelayConfig(url, device, token, e2eKey)
         val valid = validateRemoteRelayUrl(url) == null &&
             validateRemoteDeviceId(device) == null &&
-            token.isNotBlank()
+            token.isNotBlank() &&
+            RemoteE2E.validateKey(e2eKey) == null
         _uiState.value = RemoteControlUiState(
             configLoaded = true,
             config = config,
@@ -106,18 +116,20 @@ class RemoteControlViewModel(application: Application) : AndroidViewModel(applic
         if (valid) connectInternal(config)
     }
 
-    fun connect(relayUrl: String, deviceId: String, token: String): Boolean {
+    fun connect(relayUrl: String, deviceId: String, token: String, e2eKey: String): Boolean {
         val normalizedUrl = normalizeRemoteRelayUrl(relayUrl)
         val normalizedDevice = deviceId.trim().ifEmpty { REMOTE_DEFAULT_DEVICE_ID }
         val normalizedToken = token.trim()
+        val normalizedE2eKey = RemoteE2E.normalizeKey(e2eKey)
         val error = validateRemoteRelayUrl(normalizedUrl)
             ?: validateRemoteDeviceId(normalizedDevice)
-            ?: if (normalizedToken.isEmpty()) "请输入访问令牌" else null
+            ?: (if (normalizedToken.isEmpty()) "请输入访问令牌" else null)
+            ?: RemoteE2E.validateKey(normalizedE2eKey)
         if (error != null) {
             _uiState.update { it.copy(errorMessage = error, showConnectionSettings = true) }
             return false
         }
-        val config = RemoteRelayConfig(normalizedUrl, normalizedDevice, normalizedToken)
+        val config = RemoteRelayConfig(normalizedUrl, normalizedDevice, normalizedToken, normalizedE2eKey)
         saveConfig(config)
         _uiState.update {
             it.copy(
@@ -330,16 +342,30 @@ class RemoteControlViewModel(application: Application) : AndroidViewModel(applic
 
     private fun connectInternal(config: RemoteRelayConfig) {
         cleanupConnection()
+        val codec = runCatching { createE2ECodec(config) }.getOrElse { error ->
+            _uiState.update {
+                it.copy(
+                    linkPhase = RemoteLinkPhase.ERROR,
+                    linkMessage = error.message ?: "初始化端到端加密失败",
+                    errorMessage = error.message ?: "初始化端到端加密失败",
+                    showConnectionSettings = true,
+                    connecting = false,
+                )
+            }
+            return
+        }
         val newClient = runCatching { RemoteRelayClient(config) }.getOrElse { error ->
             _uiState.update {
                 it.copy(
                     linkPhase = RemoteLinkPhase.ERROR,
                     linkMessage = error.message ?: "初始化中继客户端失败",
                     errorMessage = error.message ?: "初始化中继客户端失败",
+                    connecting = false,
                 )
             }
             return
         }
+        e2eCodec = codec
         client = newClient
         _uiState.update {
             it.copy(
@@ -365,6 +391,42 @@ class RemoteControlViewModel(application: Application) : AndroidViewModel(applic
         pending.clear()
         runCatching { client?.close() }
         client = null
+        e2eCodec = null
+    }
+
+    private fun createE2ECodec(config: RemoteRelayConfig): RemotePhoneE2ECodec {
+        val key = RemoteE2E.normalizeKey(config.e2eKey)
+        val kid = RemoteE2E.keyFingerprint(key) ?: throw IllegalArgumentException("端到端密钥无效")
+        val clientId = ensureClientId()
+        val storedKid = prefs.getString(KEY_HOST_LAST_KID, "").orEmpty()
+        if (storedKid != kid) {
+            prefs.edit()
+                .putString(KEY_HOST_LAST_KID, kid)
+                .putLong(KEY_HOST_LAST_SEQ, 0L)
+                .apply()
+        }
+        return RemotePhoneE2ECodec(
+            deviceId = config.deviceId,
+            e2eKey = key,
+            clientId = clientId,
+            nextOutboundSeq = {
+                synchronized(e2eSeqLock) {
+                    val next = prefs.getLong(KEY_PHONE_SEQ, 0L) + 1L
+                    prefs.edit().putLong(KEY_PHONE_SEQ, next).commit()
+                    next
+                }
+            },
+            hostLastSeq = { prefs.getLong(KEY_HOST_LAST_SEQ, 0L) },
+            saveHostLastSeq = { seq -> prefs.edit().putLong(KEY_HOST_LAST_SEQ, seq).apply() },
+        )
+    }
+
+    private fun ensureClientId(): String {
+        val existing = prefs.getString(KEY_CLIENT_ID, "").orEmpty()
+        if (CLIENT_ID_PATTERN.matches(existing)) return existing
+        val generated = RemoteE2E.generateClientId()
+        prefs.edit().putString(KEY_CLIENT_ID, generated).apply()
+        return generated
     }
 
     private suspend fun pollLoop(activeClient: RemoteRelayClient) {
@@ -395,7 +457,7 @@ class RemoteControlViewModel(application: Application) : AndroidViewModel(applic
                         seq = -1L
                         continue
                     }
-                    handlePollMessages(response)
+                    handlePollMessages(response, e2eCodec)
                     seq = maxOf(seq, response.head)
                     val onlineNow = response.hostOnline
                     val onlineChanged = lastOnline != onlineNow
@@ -416,6 +478,38 @@ class RemoteControlViewModel(application: Application) : AndroidViewModel(applic
                     }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: RemoteE2EKeyMismatchException) {
+                    val message = e.message ?: "端到端密钥不匹配"
+                    failPendingRequests(message)
+                    _uiState.update {
+                        it.copy(
+                            linkPhase = RemoteLinkPhase.ERROR,
+                            linkMessage = message,
+                            errorMessage = message,
+                            connecting = false,
+                            hostOnline = false,
+                            showConnectionSettings = true,
+                            loadingSessions = false,
+                            loadingMessages = false,
+                        )
+                    }
+                    return
+                } catch (e: RemoteE2ERequiredException) {
+                    val message = "电脑端要求端到端加密，请更新电脑端或检查远程控制配置"
+                    failPendingRequests(message)
+                    _uiState.update {
+                        it.copy(
+                            linkPhase = RemoteLinkPhase.ERROR,
+                            linkMessage = message,
+                            errorMessage = message,
+                            connecting = false,
+                            hostOnline = false,
+                            showConnectionSettings = true,
+                            loadingSessions = false,
+                            loadingMessages = false,
+                        )
+                    }
+                    return
                 } catch (e: RemoteUnauthorizedException) {
                     _uiState.update {
                         it.copy(
@@ -450,9 +544,15 @@ class RemoteControlViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private suspend fun handlePollMessages(response: RemotePollResponse) {
+    private fun handlePollMessages(response: RemotePollResponse, codec: RemotePhoneE2ECodec?) {
+        if (codec == null) return
         for (entry in response.messages) {
-            handlePayload(entry.payload)
+            when (val result = codec.decrypt(entry.payload)) {
+                is RemotePhoneDecryptResult.Payload -> handlePayload(result.payload)
+                is RemotePhoneDecryptResult.KeyMismatch -> throw RemoteE2EKeyMismatchException(result.remoteKid)
+                is RemotePhoneDecryptResult.E2ERequired -> throw RemoteE2ERequiredException(result.remoteKid)
+                RemotePhoneDecryptResult.Incomplete, RemotePhoneDecryptResult.Ignored -> Unit
+            }
         }
     }
 
@@ -571,6 +671,7 @@ class RemoteControlViewModel(application: Application) : AndroidViewModel(applic
         build: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {},
     ): JsonObject {
         val activeClient = client ?: throw IOException("尚未连接中继服务器")
+        val codec = e2eCodec ?: throw IOException("端到端加密尚未初始化")
         val id = "m-${requestCounter.incrementAndGet()}-${UUID.randomUUID().toString().take(8)}"
         val deferred = CompletableDeferred<JsonObject>()
         pending[id] = deferred
@@ -580,7 +681,10 @@ class RemoteControlViewModel(application: Application) : AndroidViewModel(applic
                 put("id", id)
                 build()
             }
-            activeClient.send(payload)
+            val envelopes = codec.encrypt(payload)
+            for (envelope in envelopes) {
+                activeClient.send(envelope)
+            }
             val response = withTimeout(timeoutMs) { deferred.await() }
             val ok = (response["ok"] as? JsonPrimitive)?.booleanOrNull == true
             if (!ok) {
@@ -603,10 +707,12 @@ class RemoteControlViewModel(application: Application) : AndroidViewModel(applic
 
     private fun saveConfig(config: RemoteRelayConfig) {
         val encrypted = runCatching { cipher.encrypt(config.token) }.getOrDefault("")
+        val encryptedE2e = runCatching { cipher.encrypt(config.e2eKey) }.getOrDefault("")
         prefs.edit()
             .putString(KEY_RELAY_URL, config.relayUrl)
             .putString(KEY_DEVICE_ID, config.deviceId)
             .putString(KEY_ENCRYPTED_TOKEN, encrypted)
+            .putString(KEY_ENCRYPTED_E2E_KEY, encryptedE2e)
             .apply()
     }
 
@@ -615,5 +721,11 @@ class RemoteControlViewModel(application: Application) : AndroidViewModel(applic
         const val KEY_RELAY_URL = "relay_url"
         const val KEY_DEVICE_ID = "device_id"
         const val KEY_ENCRYPTED_TOKEN = "encrypted_token"
+        const val KEY_ENCRYPTED_E2E_KEY = "encrypted_e2e_key"
+        const val KEY_CLIENT_ID = "e2e_client_id"
+        const val KEY_PHONE_SEQ = "e2e_phone_seq"
+        const val KEY_HOST_LAST_SEQ = "e2e_host_last_seq"
+        const val KEY_HOST_LAST_KID = "e2e_host_last_kid"
+        val CLIENT_ID_PATTERN = Regex("^[0-9a-f]{32}$")
     }
 }

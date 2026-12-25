@@ -6,6 +6,7 @@ data class RemoteConfig(
     val relayUrl: String,
     val deviceId: String = DEFAULT_REMOTE_DEVICE_ID,
     val token: String = "",
+    val e2eKey: String = "",
     val enabled: Boolean = false,
 )
 
@@ -23,7 +24,7 @@ sealed interface RemoteConfigStatus {
 interface RemoteConfigStore {
     fun observeConfig(): Flow<RemoteConfigStatus>
     suspend fun getConfigStatus(): RemoteConfigStatus
-    suspend fun saveConfig(relayUrl: String, deviceId: String, token: String, enabled: Boolean)
+    suspend fun saveConfig(relayUrl: String, deviceId: String, token: String, e2eKey: String, enabled: Boolean)
 }
 
 const val DEFAULT_REMOTE_DEVICE_ID = "pc"

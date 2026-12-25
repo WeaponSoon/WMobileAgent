@@ -91,6 +91,7 @@ private data class StoredRemoteConfig(
     val relayUrl: String = "",
     val deviceId: String = DEFAULT_REMOTE_DEVICE_ID,
     val encryptedToken: String = "",
+    val encryptedE2eKey: String = "",
     val enabled: Boolean = false,
 )
 
@@ -108,11 +109,12 @@ class JsonRemoteConfigStore(
 
     override suspend fun getConfigStatus(): RemoteConfigStatus = _status.value
 
-    override suspend fun saveConfig(relayUrl: String, deviceId: String, token: String, enabled: Boolean) {
+    override suspend fun saveConfig(relayUrl: String, deviceId: String, token: String, e2eKey: String, enabled: Boolean) {
         val stored = StoredRemoteConfig(
             relayUrl = relayUrl.trim().trimEnd('/'),
             deviceId = deviceId.trim().ifEmpty { DEFAULT_REMOTE_DEVICE_ID },
             encryptedToken = cipher.encrypt(token.trim()),
+            encryptedE2eKey = cipher.encrypt(e2eKey.trim()),
             enabled = enabled,
         )
         AtomicFiles.writeText(paths.remoteConfigFile, json.encodeToString(stored))
@@ -132,6 +134,7 @@ class JsonRemoteConfigStore(
                 relayUrl = stored.relayUrl,
                 deviceId = stored.deviceId.ifBlank { DEFAULT_REMOTE_DEVICE_ID },
                 token = cipher.decrypt(stored.encryptedToken),
+                e2eKey = cipher.decrypt(stored.encryptedE2eKey),
                 enabled = stored.enabled,
             ),
         )
@@ -140,8 +143,8 @@ class JsonRemoteConfigStore(
             relayUrl = stored.relayUrl,
             deviceId = stored.deviceId.ifBlank { DEFAULT_REMOTE_DEVICE_ID },
             enabled = stored.enabled,
-            message = "远程控制访问令牌读取失败：${e.message ?: "解密失败"}。" +
-                "请前往“设置 → 工具与通用（远程控制）”重新填写访问令牌。",
+            message = "远程控制加密配置读取失败：${e.message ?: "解密失败"}。" +
+                "请前往“设置 → 工具与通用（远程控制）”重新填写访问令牌与端到端密钥。",
         )
     }
 

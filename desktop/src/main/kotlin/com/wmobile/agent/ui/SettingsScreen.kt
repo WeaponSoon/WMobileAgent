@@ -1,6 +1,7 @@
 package com.wmobile.agent.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -68,8 +70,11 @@ import com.wmobile.agent.domain.WebSearchConfigStatus
 import com.wmobile.agent.domain.normalizeRemoteRelayUrl
 import com.wmobile.agent.domain.validateRemoteDeviceId
 import com.wmobile.agent.domain.validateRemoteRelayUrl
+import com.wmobile.agent.remote.RemoteE2E
 import com.wmobile.agent.remote.RemoteHostPhase
 import com.wmobile.agent.remote.RemoteHostStatus
+import com.wmobile.agent.remote.RemotePairing
+import com.wmobile.agent.remote.RemoteQr
 import java.nio.file.Path
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -756,22 +761,32 @@ private fun RemoteControlSection(
         is RemoteConfigStatus.Ready -> status.config.token
         is RemoteConfigStatus.DecryptionFailed -> ""
     }
+    val initialE2eKey = when (status) {
+        RemoteConfigStatus.NotConfigured -> ""
+        is RemoteConfigStatus.Ready -> status.config.e2eKey
+        is RemoteConfigStatus.DecryptionFailed -> ""
+    }
     val initialEnabled = when (status) {
         RemoteConfigStatus.NotConfigured -> false
         is RemoteConfigStatus.Ready -> status.config.enabled
         is RemoteConfigStatus.DecryptionFailed -> status.enabled
     }
     val keyError = (status as? RemoteConfigStatus.DecryptionFailed)?.message
-    var relayUrl by remember(initialUrl, initialDevice, initialToken, initialEnabled, keyError) { mutableStateOf(initialUrl) }
-    var deviceId by remember(initialUrl, initialDevice, initialToken, initialEnabled, keyError) { mutableStateOf(initialDevice) }
-    var token by remember(initialUrl, initialDevice, initialToken, initialEnabled, keyError) { mutableStateOf(initialToken) }
-    var enabled by remember(initialUrl, initialDevice, initialToken, initialEnabled, keyError) { mutableStateOf(initialEnabled) }
+    val resetKey = listOf(initialUrl, initialDevice, initialToken, initialE2eKey, initialEnabled, keyError)
+    var relayUrl by remember(resetKey) { mutableStateOf(initialUrl) }
+    var deviceId by remember(resetKey) { mutableStateOf(initialDevice) }
+    var token by remember(resetKey) { mutableStateOf(initialToken) }
+    var e2eKey by remember(resetKey) { mutableStateOf(initialE2eKey) }
+    var enabled by remember(resetKey) { mutableStateOf(initialEnabled) }
     var showToken by remember { mutableStateOf(false) }
+    var showE2eKey by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
+    var qrPayload by remember { mutableStateOf<String?>(null) }
+    val fingerprint = remember(e2eKey) { RemoteE2E.keyFingerprint(e2eKey) }
 
     SectionCard(
-        title = "远程控制（手机操作本机 Agent）",
-        subtitle = "启用后本机主动外连中继服务器；手机浏览器打开中继地址即可查看会话、发消息与停止运行。所有模型调用、文件与工具逻辑仍在本机执行。",
+        title = "远程控制（手机操作本机 Agent · 端到端加密）",
+        subtitle = "启用后本机主动外连中继服务器，所有上行/下行业务消息使用 AES-256-GCM 端到端加密，中继只转发密文。手机端 WMobileAgent 会话页右上角“远程电脑”或浏览器 Web 端均可操作。",
     ) {
         keyError?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -813,6 +828,48 @@ private fun RemoteControlSection(
             Text("显示访问令牌", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
             Switch(checked = showToken, onCheckedChange = { showToken = it })
         }
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = e2eKey,
+            onValueChange = { e2eKey = it },
+            label = { Text("端到端密钥（电脑端生成，手机端扫码或输入）") },
+            placeholder = { Text("点击下方“生成密钥”生成随机 256 位密钥") },
+            singleLine = true,
+            visualTransformation = if (showE2eKey) VisualTransformation.None else PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = if (fingerprint != null) "端到端密钥指纹：$fingerprint" else "端到端密钥指纹：未设置或格式不正确",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (fingerprint != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(checked = showE2eKey, onCheckedChange = { showE2eKey = it })
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                e2eKey = RemoteE2E.generateKey()
+                localError = null
+            }) { Text("生成密钥") }
+            OutlinedButton(onClick = {
+                val url = relayUrl.trim()
+                val device = deviceId.trim().ifEmpty { "pc" }
+                val secret = token.trim()
+                val key = RemoteE2E.normalizeKey(e2eKey)
+                val error = validateRemoteRelayUrl(url)
+                    ?: validateRemoteDeviceId(device)
+                    ?: (if (secret.isEmpty()) "请先填写访问令牌" else null)
+                    ?: RemoteE2E.validateKey(key)
+                if (error != null) {
+                    localError = error
+                } else {
+                    localError = null
+                    qrPayload = RemotePairing.encode(url, device, secret, key)
+                }
+            }) { Text("显示配对二维码") }
+        }
         localError?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
@@ -822,17 +879,19 @@ private fun RemoteControlSection(
                 val url = relayUrl.trim()
                 val device = deviceId.trim().ifEmpty { "pc" }
                 val secret = token.trim()
+                val key = RemoteE2E.normalizeKey(e2eKey)
                 val error = when {
                     enabled && url.isBlank() -> "请输入中继服务器地址"
                     url.isNotBlank() -> validateRemoteRelayUrl(url)
                     else -> null
                 } ?: validateRemoteDeviceId(device)
-                    ?: if (enabled && secret.isEmpty()) "请输入访问令牌" else null
+                    ?: (if (enabled && secret.isEmpty()) "请输入访问令牌" else null)
+                    ?: (if (enabled || key.isNotEmpty()) RemoteE2E.validateKey(key) else null)
                 if (error != null) {
                     localError = error
                 } else {
                     localError = null
-                    state.saveRemoteConfig(url, device, secret, enabled)
+                    state.saveRemoteConfig(url, device, secret, key, enabled)
                 }
             }) { Text("保存并应用") }
             val phaseLabel = when (hostStatus.phase) {
@@ -868,7 +927,7 @@ private fun RemoteControlSection(
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
-                        "在手机浏览器打开上述地址，输入访问令牌与设备 ID“${savedConfig.deviceId}”。公网使用请通过 HTTPS 反向代理暴露中继。",
+                        "手机端：WMobileAgent Android 应用打开“远程电脑”扫描配对二维码；或手机浏览器打开上述地址并填写访问令牌、设备 ID 与端到端密钥。公网浏览器入口需通过 HTTPS 反向代理暴露中继。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -877,9 +936,51 @@ private fun RemoteControlSection(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "访问令牌使用 AES-256-GCM 加密保存；中继服务器只转发 JSON 消息，不保存会话内容、API Key 或本机文件。",
+            "访问令牌与端到端密钥均使用 AES-256-GCM 加密保存；中继服务器只转发加密信封，无法读取会话内容、API Key 或本机文件。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    val pairingPayload = qrPayload
+    if (pairingPayload != null) {
+        val bitmap = remember(pairingPayload) { RemoteQr.generateImageBitmap(pairingPayload, 640) }
+        AlertDialog(
+            onDismissRequest = { qrPayload = null },
+            title = { Text("手机扫码配对") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = "配对二维码",
+                            modifier = Modifier.size(280.dp),
+                        )
+                    } else {
+                        Text("二维码生成失败", color = MaterialTheme.colorScheme.error)
+                    }
+                    Text(
+                        "二维码包含中继地址、设备 ID、访问令牌与端到端密钥，仅用于本次家庭设备配对，请勿截图外传。手机端进入“远程电脑”→ 扫描二维码即可自动填写。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "密钥指纹：${fingerprint ?: "未知"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CopyButton(pairingPayload)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { qrPayload = null }) { Text("关闭") }
+            },
         )
     }
 }

@@ -62,6 +62,8 @@ class RemoteHostClient(
     relayUrl: String,
     private val token: String,
     private val deviceId: String,
+    e2eKey: String,
+    e2eStateStore: RemoteE2EStateStore,
     repository: AgentRepository,
     sessionManager: SessionManager,
     private val scope: CoroutineScope,
@@ -74,6 +76,7 @@ class RemoteHostClient(
         encodeDefaults = true
         ignoreUnknownKeys = true
     }
+    private val e2e = RemoteHostE2ECodec(deviceId = deviceId, e2eKey = e2eKey, stateStore = e2eStateStore)
     private val http: OkHttpClient = httpClient ?: OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -136,7 +139,18 @@ class RemoteHostClient(
                 for (entry in result.messages) {
                     if (entry.seq > after) {
                         after = entry.seq
-                        clientScope.launch { controller.handle(entry.payload) }
+                        when (val decrypted = e2e.decrypt(entry.payload)) {
+                            is RemoteE2EDecryptResult.Payload -> {
+                                clientScope.launch { controller.handle(decrypted.payload) }
+                            }
+                            is RemoteE2EDecryptResult.KeyMismatch -> {
+                                runCatching { postRawEnvelope(e2e.clearErrorFrame("kid_mismatch")) }
+                            }
+                            is RemoteE2EDecryptResult.E2ERequired -> {
+                                runCatching { postRawEnvelope(e2e.clearErrorFrame("e2e_required")) }
+                            }
+                            RemoteE2EDecryptResult.Incomplete, RemoteE2EDecryptResult.Ignored -> Unit
+                        }
                     }
                 }
                 if (result.gap && result.messages.isEmpty()) {
@@ -205,9 +219,15 @@ class RemoteHostClient(
     }
 
     private suspend fun sendToRelay(payload: JsonObject) {
+        for (envelope in e2e.encrypt(payload)) {
+            postRawEnvelope(envelope)
+        }
+    }
+
+    private suspend fun postRawEnvelope(envelope: JsonObject) {
         val encodedDevice = URLEncoder.encode(deviceId, "UTF-8")
         val url = "$baseUrl/api/host/send?device=$encodedDevice"
-        val bodyText = json.encodeToString(JsonObject.serializer(), payload)
+        val bodyText = json.encodeToString(JsonObject.serializer(), envelope)
         val request = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $token")

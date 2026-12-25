@@ -41,6 +41,7 @@ import com.wmobile.agent.domain.Workspace
 import com.wmobile.agent.domain.isValidHttpUrl
 import com.wmobile.agent.network.WebFetchCallResult
 import com.wmobile.agent.network.WebSearchCallResult
+import com.wmobile.agent.remote.RemoteE2E
 import com.wmobile.agent.remote.RemoteHostClient
 import com.wmobile.agent.remote.RemoteHostPhase
 import com.wmobile.agent.remote.RemoteHostStatus
@@ -324,12 +325,13 @@ class AppState(val container: AppContainer) {
         }
     }
 
-    fun saveRemoteConfig(relayUrl: String, deviceId: String, token: String, enabled: Boolean) {
+    fun saveRemoteConfig(relayUrl: String, deviceId: String, token: String, e2eKey: String, enabled: Boolean) {
         scope.launch {
             try {
                 val normalizedUrl = normalizeRemoteRelayUrl(relayUrl)
                 val normalizedDevice = deviceId.trim().ifEmpty { DEFAULT_REMOTE_DEVICE_ID }
                 val normalizedToken = token.trim()
+                val normalizedE2eKey = RemoteE2E.normalizeKey(e2eKey)
                 if (enabled || normalizedUrl.isNotEmpty()) {
                     validateRemoteRelayUrl(normalizedUrl)?.let { throw IllegalArgumentException(it) }
                 }
@@ -337,11 +339,20 @@ class AppState(val container: AppContainer) {
                 if (enabled && normalizedToken.isEmpty()) {
                     throw IllegalArgumentException("启用远程控制前请填写访问令牌")
                 }
-                container.remoteConfigStore.saveConfig(normalizedUrl, normalizedDevice, normalizedToken, enabled)
+                if (enabled || normalizedE2eKey.isNotEmpty()) {
+                    RemoteE2E.validateKey(normalizedE2eKey)?.let { throw IllegalArgumentException(it) }
+                }
+                container.remoteConfigStore.saveConfig(
+                    normalizedUrl,
+                    normalizedDevice,
+                    normalizedToken,
+                    normalizedE2eKey,
+                    enabled,
+                )
                 val saved = container.remoteConfigStore.getConfigStatus()
                 if (enabled && saved is RemoteConfigStatus.Ready) {
                     startRemoteHost(saved.config)
-                    toast("已保存远程控制配置，正在连接中继")
+                    toast("已保存远程控制配置，正在加密连接中继")
                 } else {
                     stopRemoteHost()
                     toast("已保存远程控制配置（未启用）")
@@ -355,15 +366,34 @@ class AppState(val container: AppContainer) {
 
     private fun startRemoteHost(config: RemoteConfig) {
         stopRemoteHost()
-        val client = RemoteHostClient(
-            relayUrl = config.relayUrl,
-            token = config.token,
-            deviceId = config.deviceId,
-            repository = repository,
-            sessionManager = sessionManager,
-            scope = scope,
-            defaultModelIdProvider = { settingsStore.settings.value.defaultModelId },
-        )
+        val e2eError = if (config.e2eKey.isBlank()) {
+            "端到端密钥未配置，请在远程控制设置中生成或输入密钥"
+        } else {
+            RemoteE2E.validateKey(config.e2eKey)
+        }
+        if (e2eError != null) {
+            _remoteHostStatus.value = RemoteHostStatus(RemoteHostPhase.ERROR, e2eError)
+            return
+        }
+        val client = try {
+            RemoteHostClient(
+                relayUrl = config.relayUrl,
+                token = config.token,
+                deviceId = config.deviceId,
+                e2eKey = RemoteE2E.normalizeKey(config.e2eKey),
+                e2eStateStore = container.remoteE2EStateStore,
+                repository = repository,
+                sessionManager = sessionManager,
+                scope = scope,
+                defaultModelIdProvider = { settingsStore.settings.value.defaultModelId },
+            )
+        } catch (t: Throwable) {
+            _remoteHostStatus.value = RemoteHostStatus(
+                RemoteHostPhase.ERROR,
+                "初始化加密远程控制失败：${t.message ?: "未知错误"}",
+            )
+            return
+        }
         remoteHostClient = client
         remoteStatusJob = scope.launch {
             client.status.collect { _remoteHostStatus.value = it }

@@ -17,6 +17,7 @@ class AppPaths(val dataDir: Path) {
     val webFetchConfigFile: Path = dataDir.resolve("web_fetch_config.json")
     val webSearchConfigFile: Path = dataDir.resolve("web_search_config.json")
     val remoteConfigFile: Path = dataDir.resolve("remote_config.json")
+    val remoteE2EStateFile: Path = dataDir.resolve("remote_e2e_state.json")
     val messagesDir: Path = dataDir.resolve("messages")
     val cacheDir: Path = dataDir.resolve("cache")
     val attachmentsDir: Path = dataDir.resolve("attachments")

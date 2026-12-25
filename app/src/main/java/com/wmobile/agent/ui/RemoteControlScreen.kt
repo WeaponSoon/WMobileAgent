@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
@@ -75,11 +76,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.wmobile.agent.remote.RemoteE2E
 import com.wmobile.agent.remote.RemoteMessageItem
-import com.wmobile.agent.remote.RemoteModelItem
+import com.wmobile.agent.remote.RemotePairing
 import com.wmobile.agent.remote.RemoteSessionItem
 import com.wmobile.agent.remote.RemoteToolCallItem
-import com.wmobile.agent.remote.RemoteWorkspaceItem
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -215,7 +216,7 @@ fun RemoteControlScreen(
                     when {
                         state.showConnectionSettings -> RemoteConnectionSettings(
                             state = state,
-                            onConnect = { url, device, token -> viewModel.connect(url, device, token) },
+                            onConnect = { url, device, token, e2eKey -> viewModel.connect(url, device, token, e2eKey) },
                             onDisconnect = { viewModel.disconnect() },
                         )
 
@@ -247,13 +248,36 @@ fun RemoteControlScreen(
 @Composable
 private fun RemoteConnectionSettings(
     state: RemoteControlUiState,
-    onConnect: (String, String, String) -> Boolean,
+    onConnect: (String, String, String, String) -> Boolean,
     onDisconnect: () -> Unit,
 ) {
     var relayUrl by remember(state.config.relayUrl) { mutableStateOf(state.config.relayUrl) }
     var deviceId by remember(state.config.deviceId) { mutableStateOf(state.config.deviceId) }
     var token by remember(state.config.token) { mutableStateOf(state.config.token) }
+    var e2eKey by remember(state.config.e2eKey) { mutableStateOf(state.config.e2eKey) }
     var showToken by remember { mutableStateOf(false) }
+    var showE2eKey by remember { mutableStateOf(false) }
+    var showScanner by remember { mutableStateOf(false) }
+    val fingerprint = remember(e2eKey) { RemoteE2E.keyFingerprint(e2eKey) }
+    if (showScanner) {
+        QrScannerScreen(
+            onClose = { showScanner = false },
+            onResult = { raw ->
+                val parsed = RemotePairing.parse(raw)
+                if (parsed == null) {
+                    false
+                } else {
+                    parsed.relayUrl?.let { relayUrl = it }
+                    parsed.deviceId?.let { deviceId = it }
+                    parsed.token?.let { token = it }
+                    parsed.e2eKey?.let { e2eKey = it }
+                    showScanner = false
+                    true
+                }
+            },
+        )
+        return
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -304,10 +328,36 @@ private fun RemoteConnectionSettings(
             Text("显示访问令牌", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
             androidx.compose.material3.Switch(checked = showToken, onCheckedChange = { showToken = it })
         }
+        OutlinedTextField(
+            value = e2eKey,
+            onValueChange = { e2eKey = it },
+            label = { Text("端到端密钥（必填，电脑端生成/扫码）") },
+            placeholder = { Text("扫描电脑端配对二维码自动填写") },
+            singleLine = true,
+            visualTransformation = if (showE2eKey) VisualTransformation.None else PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("显示端到端密钥", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+            androidx.compose.material3.Switch(checked = showE2eKey, onCheckedChange = { showE2eKey = it })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = if (fingerprint != null) "加密指纹：$fingerprint" else "端到端密钥未设置或格式不正确",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (fingerprint != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = { showScanner = true }) {
+                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("扫描二维码")
+            }
+        }
 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
-                onClick = { onConnect(relayUrl, deviceId, token) },
+                onClick = { onConnect(relayUrl, deviceId, token, e2eKey) },
                 enabled = !state.connecting,
             ) {
                 if (state.connecting) {
@@ -343,10 +393,11 @@ private fun RemoteConnectionSettings(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("使用说明", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "1. 电脑端 WMobileAgent 打开“设置 → 工具与通用 → 远程控制”，填写同一中继地址、访问令牌与设备 ID 并启用。\n" +
-                        "2. 电脑端会主动外连中继，无需给家里电脑做公网端口映射。\n" +
-                        "3. 公网使用请通过 HTTPS 反向代理暴露中继；HTTP 明文仅建议本机或局域网测试。\n" +
-                        "4. 访问令牌使用 Android Keystore 加密保存在本机，不会写入本地会话。",
+                    "1. 电脑端 WMobileAgent 打开“设置 → 工具与通用 → 远程控制”，填写同一中继地址、访问令牌与设备 ID，生成端到端密钥并启用。\n" +
+                        "2. 点击电脑端“显示配对二维码”，用上方“扫描二维码”一键填入中继地址、令牌与端到端密钥；密钥也可手动输入。\n" +
+                        "3. 电脑端会主动外连中继，无需给家里电脑做公网端口映射。\n" +
+                        "4. 上下行业务消息均使用 AES-256-GCM 端到端加密，中继只转发密文；两端加密指纹必须一致。\n" +
+                        "5. 访问令牌与端到端密钥使用 Android Keystore 加密保存在本机，不会写入本地会话。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

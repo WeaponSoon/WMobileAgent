@@ -196,6 +196,8 @@
   .field-label { font-size: 13px; font-weight: 600; color: var(--text-2); }
   .field-optional { font-weight: 400; color: var(--text-3); font-size: 12px; }
   .field-hint { font-size: 12px; color: var(--text-3); line-height: 1.4; }
+  .field-hint.kid-hint { font-family: var(--font-mono); color: var(--accent); word-break: break-all; }
+  .field-hint.kid-hint.is-invalid { color: var(--danger); }
   input[type="text"], input[type="password"], select, textarea {
     width: 100%;
     border: 1px solid var(--border);
@@ -341,6 +343,20 @@
   }
   .offline-banner.host-offline { background: var(--warn-soft); color: var(--warn); border-bottom-color: color-mix(in srgb, var(--warn) 25%, transparent); }
   .offline-banner.relay-down { background: var(--danger-soft); color: var(--danger); border-bottom-color: color-mix(in srgb, var(--danger) 25%, transparent); }
+  .offline-banner.e2e-error { background: var(--danger-soft); color: var(--danger); border-bottom-color: color-mix(in srgb, var(--danger) 35%, transparent); font-weight: 600; }
+  .e2e-status-bar {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 14px;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-bottom: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .e2e-kid { font-family: var(--font-mono); word-break: break-all; }
   .banner-icon {
     width: 16px;
     height: 16px;
@@ -773,11 +789,19 @@
         <input id="deviceInput" name="device" type="text" value="pc" maxlength="64" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="pc" required>
         <span class="field-hint">需与电脑端远程控制设置中的设备 ID 保持一致，默认 pc</span>
       </div>
+      <div class="field">
+        <label class="field-label" for="e2eKeyInput">端到端密钥</label>
+        <div class="token-wrap">
+          <input id="e2eKeyInput" name="e2eKey" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="输入 43 位 base64url 根密钥" required>
+          <button id="toggleE2eKeyBtn" class="token-toggle" type="button" aria-label="显示端到端密钥">显示</button>
+        </div>
+        <span id="e2eKidHint" class="field-hint kid-hint">需与电脑端一致；可带 wmobile-e2e-v1: 前缀</span>
+      </div>
       <p class="relay-origin">中继地址：<span id="relayOrigin">当前页面地址</span></p>
       <div id="connectError" class="form-error hidden" role="alert"></div>
       <button id="connectBtn" class="btn-primary connect-btn" type="submit">连接</button>
     </form>
-    <p class="connect-note">访问令牌仅保存在本机浏览器中。在公共设备上使用后请点击“退出”清除配置；远程访问请务必启用 HTTPS。</p>
+    <p class="connect-note">访问令牌仅保存在本机浏览器中；端到端密钥仅在本次会话内保存，刷新页面后需重新输入。在公共设备上使用后请点击“退出”清除配置；远程访问请务必启用 HTTPS。</p>
   </div>
 </div>
 
@@ -793,6 +817,13 @@
     <button id="refreshBtn" class="icon-btn" type="button" title="刷新" aria-label="刷新">↻</button>
     <button id="logoutBtn" class="text-btn" type="button" title="退出 / 切换设备">退出</button>
   </header>
+
+  <div id="e2eStatusBar" class="e2e-status-bar hidden">端到端加密 · 加密指纹 <span id="e2eKidText" class="e2e-kid"></span></div>
+
+  <div id="e2eBanner" class="offline-banner e2e-error hidden" role="alert">
+    <span class="banner-icon" aria-hidden="true">!</span>
+    <span id="e2eBannerText"></span>
+  </div>
 
   <div id="offlineBanner" class="offline-banner host-offline hidden" role="status">
     <span class="banner-icon" aria-hidden="true">!</span>
@@ -870,6 +901,10 @@
 
 const STORAGE_TOKEN = 'wmobile_relay_token';
 const STORAGE_DEVICE = 'wmobile_relay_device';
+const STORAGE_E2E_KEY = 'wmobile_relay_e2e_key';
+const STORAGE_E2E_CLIENT_ID = 'wmobile_relay_e2e_client_id';
+const STORAGE_E2E_TX_SEQ_PREFIX = 'wmobile_relay_e2e_tx_seq:';
+const STORAGE_E2E_RX_SEQ_PREFIX = 'wmobile_relay_e2e_rx_seq:';
 const DEVICE_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const POLL_WAIT_SECONDS = 15;
 const REQUEST_TIMEOUT_MS = 15000;
@@ -1077,6 +1112,210 @@ function clearConfig() {
   storageRemove(STORAGE_TOKEN);
   storageRemove(STORAGE_DEVICE);
 }
+function sessionStorageGet(key) {
+  try { return sessionStorage.getItem(key) || ''; } catch (_) { return ''; }
+}
+function sessionStorageSet(key, value) {
+  try { sessionStorage.setItem(key, value); } catch (_) { /* ignore quota/privacy errors */ }
+}
+function sessionStorageRemove(key) {
+  try { sessionStorage.removeItem(key); } catch (_) { /* ignore */ }
+}
+
+/* =========================================================================
+ * 端到端加密（E2E v1）—— 纯函数与 WebCrypto
+ * ========================================================================= */
+
+const E2E_VERSION = 1;
+const E2E_ALGORITHM = 'A256GCM';
+const E2E_KEY_PREFIX = 'wmobile-e2e-v1:';
+const E2E_SALT = 'wmobile-e2e-v1';
+const E2E_INFO_UP = 'wmobile-e2e-v1 up';
+const E2E_INFO_DOWN = 'wmobile-e2e-v1 down';
+const E2E_INFO_KID = 'wmobile-e2e-v1 key-id';
+const E2E_CHUNK_SIZE = 32768;
+const E2E_MAX_PLAINTEXT_BYTES = 512 * 1024;
+const E2E_MAX_PARTS = 64;
+const E2E_REASSEMBLY_TIMEOUT_MS = 30000;
+const E2E_MAX_PENDING_MESSAGES = 32;
+const E2E_KID_RE = /^[0-9a-f]{16}$/;
+const E2E_MSG_ID_RE = /^[0-9a-f]{32}$/;
+const E2E_CLIENT_ID_RE = /^[0-9a-f]{32}$/;
+const E2E_B64URL_RE = /^[A-Za-z0-9_-]+$/;
+
+function getWebCrypto() {
+  try {
+    if (typeof window !== 'undefined' && window.crypto && window.crypto.subtle) return window.crypto;
+    if (typeof crypto !== 'undefined' && crypto && crypto.subtle) return crypto;
+  } catch (_) { /* ignore */ }
+  return null;
+}
+
+function isE2ESupported() {
+  const secure = typeof window !== 'undefined' && window.isSecureContext === true;
+  return Boolean(secure && getWebCrypto());
+}
+
+function utf8Encode(text) {
+  return new TextEncoder().encode(String(text));
+}
+
+function utf8DecodeStrict(bytes) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
+function randomBytes(length) {
+  const c = getWebCrypto();
+  if (!c || typeof c.getRandomValues !== 'function') {
+    throw new Error('当前浏览器不支持安全随机数生成');
+  }
+  const out = new Uint8Array(length);
+  c.getRandomValues(out);
+  return out;
+}
+
+function bytesToHex(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    const value = bytes[i];
+    out += (value < 16 ? '0' : '') + value.toString(16);
+  }
+  return out;
+}
+
+function bytesEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= (a[i] ^ b[i]);
+  return diff === 0;
+}
+
+function bytesToBase64Url(bytes) {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < view.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, view.subarray(i, Math.min(view.length, i + chunkSize)));
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlDecode(text) {
+  if (typeof text !== 'string' || !E2E_B64URL_RE.test(text)) return null;
+  const remainder = text.length % 4;
+  if (remainder === 1) return null;
+  let b64 = text.replace(/-/g, '+').replace(/_/g, '/');
+  if (remainder === 2) b64 += '==';
+  else if (remainder === 3) b64 += '=';
+  try {
+    const binary = atob(b64);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+    return out;
+  } catch (_) {
+    return null;
+  }
+}
+
+function normalizeE2ERootKey(raw) {
+  let text = String(raw == null ? '' : raw).trim();
+  if (text.length >= E2E_KEY_PREFIX.length && text.slice(0, E2E_KEY_PREFIX.length).toLowerCase() === E2E_KEY_PREFIX) {
+    text = text.slice(E2E_KEY_PREFIX.length).trim();
+  }
+  if (!text) return { ok: false, error: '请输入端到端密钥' };
+  if (text.length !== 43 || !E2E_B64URL_RE.test(text)) {
+    return { ok: false, error: '端到端密钥格式无效：应为 32 字节随机密钥的 base64url 文本（43 位）' };
+  }
+  const bytes = base64UrlDecode(text);
+  if (!bytes || bytes.length !== 32) {
+    return { ok: false, error: '端到端密钥无效：解码后不是 32 字节' };
+  }
+  const canonical = bytesToBase64Url(bytes);
+  if (canonical.length !== 43) {
+    return { ok: false, error: '端到端密钥无效：解码后不是 32 字节' };
+  }
+  return { ok: true, keyText: canonical, bytes: bytes };
+}
+
+async function deriveE2EKeyMaterial(rootKeyBytes) {
+  const c = getWebCrypto();
+  if (!c || !c.subtle) throw new Error('Web 端端到端加密需要 HTTPS 或 localhost 访问');
+  const subtle = c.subtle;
+  const ikmKey = await subtle.importKey('raw', rootKeyBytes, 'HKDF', false, ['deriveBits']);
+  const salt = utf8Encode(E2E_SALT);
+  async function derive(infoText, bitLength) {
+    const bits = await subtle.deriveBits({
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: salt,
+      info: utf8Encode(infoText),
+    }, ikmKey, bitLength);
+    return new Uint8Array(bits);
+  }
+  const upBytes = await derive(E2E_INFO_UP, 256);
+  const downBytes = await derive(E2E_INFO_DOWN, 256);
+  const kidBytes = await derive(E2E_INFO_KID, 64);
+  const kid = bytesToHex(kidBytes);
+  const kUp = await subtle.importKey('raw', upBytes, { name: 'AES-GCM' }, false, ['encrypt']);
+  const kDown = await subtle.importKey('raw', downBytes, { name: 'AES-GCM' }, false, ['decrypt']);
+  return { kid: kid, kUp: kUp, kDown: kDown };
+}
+
+function buildE2EAad(fields) {
+  return [
+    'wmobile-e2e-v1',
+    'alg=' + E2E_ALGORITHM,
+    'kid=' + fields.kid,
+    'device=' + fields.device,
+    'dir=' + fields.dir,
+    'from=' + fields.from,
+    'seq=' + String(fields.seq),
+    'msgId=' + fields.msgId,
+    'part=' + String(fields.part),
+    'parts=' + String(fields.parts),
+    'nonce=' + fields.nonce,
+  ].join('\n');
+}
+
+function createE2EState() {
+  return {
+    active: false,
+    kid: '',
+    device: '',
+    clientId: '',
+    kUp: null,
+    kDown: null,
+    txSeq: 0,
+    txSeqKey: '',
+    rxLastSeq: 0,
+    rxSeqKey: '',
+    reassembly: new Map(),
+    sendChain: Promise.resolve(),
+    mismatch: null,
+  };
+}
+
+function clearE2EReassembly(e2e) {
+  if (!e2e || !e2e.reassembly) return;
+  for (const entry of e2e.reassembly.values()) {
+    if (entry && entry.timer) clearTimeout(entry.timer);
+  }
+  e2e.reassembly.clear();
+}
+
+function parseStoredSeq(text) {
+  if (typeof text !== 'string' || !/^[0-9]+$/.test(text)) return 0;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function getOrCreateClientId() {
+  const existing = storageGet(STORAGE_E2E_CLIENT_ID);
+  if (typeof existing === 'string' && E2E_CLIENT_ID_RE.test(existing)) return existing;
+  const created = bytesToHex(randomBytes(16));
+  storageSet(STORAGE_E2E_CLIENT_ID, created);
+  return created;
+}
 
 /* =========================================================================
  * DOM 引用与状态
@@ -1092,6 +1331,9 @@ const ui = {
   tokenInput: el('tokenInput'),
   deviceInput: el('deviceInput'),
   toggleTokenBtn: el('toggleTokenBtn'),
+  e2eKeyInput: el('e2eKeyInput'),
+  toggleE2eKeyBtn: el('toggleE2eKeyBtn'),
+  e2eKidHint: el('e2eKidHint'),
   relayOrigin: el('relayOrigin'),
   connectError: el('connectError'),
   connectBtn: el('connectBtn'),
@@ -1104,6 +1346,10 @@ const ui = {
   connBadgeText: el('connBadgeText'),
   refreshBtn: el('refreshBtn'),
   logoutBtn: el('logoutBtn'),
+  e2eStatusBar: el('e2eStatusBar'),
+  e2eKidText: el('e2eKidText'),
+  e2eBanner: el('e2eBanner'),
+  e2eBannerText: el('e2eBannerText'),
   offlineBanner: el('offlineBanner'),
   bannerText: el('bannerText'),
 
@@ -1184,6 +1430,9 @@ const state = {
 
   connSignature: '',
   toastTimer: null,
+  syncError: '',
+  syncErrorNotified: false,
+  e2e: createE2EState(),
 };
 
 const renderCache = {
@@ -1215,6 +1464,85 @@ function setConnectError(message) {
   }
 }
 
+let e2eHintSeq = 0;
+
+async function syncE2EKeyHint() {
+  const seq = ++e2eHintSeq;
+  const hint = ui.e2eKidHint;
+  if (!hint) return;
+  const raw = ui.e2eKeyInput.value;
+  if (!raw.trim()) {
+    hint.textContent = '需与电脑端一致；可带 wmobile-e2e-v1: 前缀';
+    hint.classList.remove('is-invalid');
+    return;
+  }
+  const normalized = normalizeE2ERootKey(raw);
+  if (!normalized.ok) {
+    hint.textContent = normalized.error;
+    hint.classList.add('is-invalid');
+    return;
+  }
+  if (!isE2ESupported()) {
+    hint.textContent = 'Web 端端到端加密需要 HTTPS 或 localhost 访问';
+    hint.classList.add('is-invalid');
+    return;
+  }
+  try {
+    const material = await deriveE2EKeyMaterial(normalized.bytes);
+    if (seq !== e2eHintSeq) return;
+    hint.textContent = '加密指纹：' + material.kid;
+    hint.classList.remove('is-invalid');
+  } catch (_) {
+    if (seq !== e2eHintSeq) return;
+    hint.textContent = '无法派生端到端密钥指纹';
+    hint.classList.add('is-invalid');
+  }
+}
+
+function e2eMismatchMessage(peerKid) {
+  const peer = (typeof peerKid === 'string' && peerKid) ? peerKid : '未知';
+  return '端到端密钥不匹配（电脑端指纹：' + peer + '）';
+}
+
+function updateE2EMismatchUI() {
+  const mismatch = state.e2e && state.e2e.mismatch;
+  if (mismatch) {
+    ui.e2eBannerText.textContent = e2eMismatchMessage(mismatch.peerKid) + '。已禁止发送，请退出后使用一致的端到端密钥重新连接。';
+    ui.e2eBanner.classList.remove('hidden');
+  } else {
+    ui.e2eBannerText.textContent = '';
+    ui.e2eBanner.classList.add('hidden');
+  }
+}
+
+function resetE2ERuntime() {
+  if (state.e2e) clearE2EReassembly(state.e2e);
+  state.e2e = createE2EState();
+  if (ui.e2eStatusBar) ui.e2eStatusBar.classList.add('hidden');
+  if (ui.e2eKidText) ui.e2eKidText.textContent = '';
+  if (ui.e2eBanner) ui.e2eBanner.classList.add('hidden');
+  if (ui.e2eBannerText) ui.e2eBannerText.textContent = '';
+}
+
+function initE2ERuntime(material, device) {
+  const e2e = createE2EState();
+  e2e.active = true;
+  e2e.kid = material.kid;
+  e2e.device = device;
+  e2e.kUp = material.kUp;
+  e2e.kDown = material.kDown;
+  e2e.clientId = getOrCreateClientId();
+  e2e.txSeqKey = STORAGE_E2E_TX_SEQ_PREFIX + e2e.clientId;
+  e2e.txSeq = parseStoredSeq(storageGet(e2e.txSeqKey));
+  e2e.rxSeqKey = STORAGE_E2E_RX_SEQ_PREFIX + e2e.kid + ':' + device;
+  e2e.rxLastSeq = parseStoredSeq(storageGet(e2e.rxSeqKey));
+  state.e2e = e2e;
+  ui.e2eKidText.textContent = material.kid;
+  ui.e2eStatusBar.classList.remove('hidden');
+  ui.e2eBanner.classList.add('hidden');
+  ui.e2eBannerText.textContent = '';
+}
+
 function showConnectView(message, options) {
   const opts = options || {};
   ui.appView.classList.add('hidden');
@@ -1224,10 +1552,15 @@ function showConnectView(message, options) {
   ui.tokenInput.type = 'password';
   ui.toggleTokenBtn.textContent = '显示';
   ui.toggleTokenBtn.setAttribute('aria-label', '显示令牌');
-  setConnectError(message || '');
-  ui.connectBtn.disabled = false;
+  ui.e2eKeyInput.type = 'password';
+  ui.toggleE2eKeyBtn.textContent = '显示';
+  ui.toggleE2eKeyBtn.setAttribute('aria-label', '显示端到端密钥');
+  const insecure = !isE2ESupported();
+  setConnectError(insecure ? 'Web 端端到端加密需要 HTTPS 或 localhost 访问' : (message || ''));
+  ui.connectBtn.disabled = insecure;
   ui.connectBtn.textContent = '连接';
   ui.appView.setAttribute('aria-hidden', 'true');
+  void syncE2EKeyHint();
 }
 
 function showAppView() {
@@ -1309,7 +1642,7 @@ async function runPollLoop(gen) {
       continue;
     }
     const wasRelayConnected = state.relayConnected;
-    processPollData(data, wasRelayConnected);
+    await processPollData(data, wasRelayConnected, gen);
   }
 }
 
@@ -1328,7 +1661,7 @@ async function handlePollFailure(gen, err) {
   await sleep(delay);
 }
 
-function processPollData(data, wasRelayConnected) {
+async function processPollData(data, wasRelayConnected, gen) {
   const prevHostOnline = state.hostOnline;
   const head = data.head;
   const previousLastSeq = state.lastSeq;
@@ -1340,7 +1673,12 @@ function processPollData(data, wasRelayConnected) {
   const messages = data.messages;
   for (const entry of messages) {
     if (!entry || typeof entry !== 'object') continue;
-    handleIncomingPayload(entry.payload);
+    try {
+      await handleRawIncomingPayload(entry.payload);
+    } catch (err) {
+      console.warn('[e2e] incoming payload rejected:', err && err.message ? err.message : err);
+    }
+    if (!state.running || state.generation !== gen) return;
   }
   state.lastSeq = head;
 
@@ -1352,6 +1690,174 @@ function processPollData(data, wasRelayConnected) {
 
   if (resync) scheduleResync();
   updateConnectionUI();
+}
+
+function handleE2EKeyMismatch(peerKid) {
+  const e2e = state.e2e;
+  if (!e2e || !e2e.active) return;
+  const safePeer = typeof peerKid === 'string' ? peerKid.trim().slice(0, 64) : '';
+  const already = Boolean(e2e.mismatch && e2e.mismatch.peerKid === safePeer);
+  e2e.mismatch = { peerKid: safePeer };
+  const message = e2eMismatchMessage(safePeer);
+  rejectAllPending(message);
+  updateE2EMismatchUI();
+  updateConnectionUI();
+  updateComposer();
+  if (!already) showToast(message, 5000);
+}
+
+async function handleRawIncomingPayload(raw) {
+  const e2e = state.e2e;
+  if (!e2e || !e2e.active) return;
+  if (!raw || typeof raw !== 'object') return;
+  if (raw.e2e !== E2E_VERSION) return;
+  if (typeof raw.error === 'string') {
+    const peerKid = typeof raw.kid === 'string' ? raw.kid : '';
+    if (raw.error === 'kid_mismatch') {
+      handleE2EKeyMismatch(peerKid);
+      return;
+    }
+    if (raw.error === 'e2e_required' && peerKid !== e2e.kid) {
+      handleE2EKeyMismatch(peerKid);
+      return;
+    }
+    return;
+  }
+  if (typeof raw.kid === 'string' && E2E_KID_RE.test(raw.kid) && raw.kid !== e2e.kid) {
+    handleE2EKeyMismatch(raw.kid);
+    return;
+  }
+  if (raw.alg !== E2E_ALGORITHM) return;
+  if (typeof raw.kid !== 'string' || !E2E_KID_RE.test(raw.kid) || raw.kid !== e2e.kid) return;
+  if (raw.device !== e2e.device) return;
+  if (raw.dir !== 'down' || raw.from !== 'host') return;
+  const seq = raw.seq;
+  if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0) return;
+  if (seq <= e2e.rxLastSeq) return;
+  if (typeof raw.msgId !== 'string' || !E2E_MSG_ID_RE.test(raw.msgId)) return;
+  const part = raw.part;
+  const parts = raw.parts;
+  if (typeof part !== 'number' || !Number.isSafeInteger(part) || part < 0) return;
+  if (typeof parts !== 'number' || !Number.isSafeInteger(parts) || parts < 1 || parts > E2E_MAX_PARTS) return;
+  if (part >= parts) return;
+  if (typeof raw.nonce !== 'string' || raw.nonce.length !== 16) return;
+  const nonceBytes = base64UrlDecode(raw.nonce);
+  if (!nonceBytes || nonceBytes.length !== 12) return;
+  if (typeof raw.ct !== 'string' || !raw.ct) return;
+  const ctBytes = base64UrlDecode(raw.ct);
+  if (!ctBytes || ctBytes.length < 16) return;
+
+  const aad = buildE2EAad({
+    kid: e2e.kid,
+    device: e2e.device,
+    dir: 'down',
+    from: 'host',
+    seq: seq,
+    msgId: raw.msgId,
+    part: part,
+    parts: parts,
+    nonce: raw.nonce,
+  });
+  const c = getWebCrypto();
+  if (!c || !c.subtle) return;
+  let plainBuf;
+  try {
+    plainBuf = await c.subtle.decrypt({
+      name: 'AES-GCM',
+      iv: nonceBytes,
+      tagLength: 128,
+      additionalData: utf8Encode(aad),
+    }, e2e.kDown, ctBytes);
+  } catch (_) {
+    return;
+  }
+  if (state.e2e !== e2e || !e2e.active) return;
+  // AEAD 通过后才更新接收防重放序号（持久化按 kid/device 区分，密钥变化时自然重置）。
+  e2e.rxLastSeq = seq;
+  if (e2e.rxSeqKey) storageSet(e2e.rxSeqKey, String(seq));
+  const chunk = new Uint8Array(plainBuf);
+  processDecryptedChunk(e2e, { msgId: raw.msgId, part: part, parts: parts }, chunk);
+}
+
+function decodeBusinessPayload(bytes) {
+  let text;
+  try {
+    text = utf8DecodeStrict(bytes);
+  } catch (_) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (_) {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return parsed;
+}
+
+function processDecryptedChunk(e2e, meta, chunk) {
+  if (chunk.length > E2E_MAX_PLAINTEXT_BYTES) return;
+  if (meta.parts === 1) {
+    const payload = decodeBusinessPayload(chunk);
+    if (payload) handleIncomingPayload(payload);
+    return;
+  }
+  const now = Date.now();
+  for (const [key, existing] of e2e.reassembly) {
+    if (existing && existing.createdAt && now - existing.createdAt > E2E_REASSEMBLY_TIMEOUT_MS) {
+      if (existing.timer) clearTimeout(existing.timer);
+      e2e.reassembly.delete(key);
+    }
+  }
+  let entry = e2e.reassembly.get(meta.msgId);
+  if (!entry) {
+    if (e2e.reassembly.size >= E2E_MAX_PENDING_MESSAGES) return;
+    entry = {
+      parts: meta.parts,
+      chunks: new Array(meta.parts),
+      received: 0,
+      totalBytes: 0,
+      createdAt: now,
+      timer: null,
+    };
+    entry.timer = setTimeout(function () {
+      const current = e2e.reassembly.get(meta.msgId);
+      if (current === entry) e2e.reassembly.delete(meta.msgId);
+    }, E2E_REASSEMBLY_TIMEOUT_MS);
+    if (entry.timer && typeof entry.timer.unref === 'function') entry.timer.unref();
+    e2e.reassembly.set(meta.msgId, entry);
+  } else if (entry.parts !== meta.parts) {
+    if (entry.timer) clearTimeout(entry.timer);
+    e2e.reassembly.delete(meta.msgId);
+    return;
+  }
+  if (entry.chunks[meta.part] !== undefined) {
+    if (entry.timer) clearTimeout(entry.timer);
+    e2e.reassembly.delete(meta.msgId);
+    return;
+  }
+  if (entry.totalBytes + chunk.length > E2E_MAX_PLAINTEXT_BYTES) {
+    if (entry.timer) clearTimeout(entry.timer);
+    e2e.reassembly.delete(meta.msgId);
+    return;
+  }
+  entry.chunks[meta.part] = chunk;
+  entry.received += 1;
+  entry.totalBytes += chunk.length;
+  if (entry.received < entry.parts) return;
+  if (entry.timer) clearTimeout(entry.timer);
+  e2e.reassembly.delete(meta.msgId);
+  const combined = new Uint8Array(entry.totalBytes);
+  let offset = 0;
+  for (let i = 0; i < entry.parts; i += 1) {
+    const piece = entry.chunks[i];
+    if (!piece) return;
+    combined.set(piece, offset);
+    offset += piece.length;
+  }
+  const payload = decodeBusinessPayload(combined);
+  if (payload) handleIncomingPayload(payload);
 }
 
 function handleIncomingPayload(payload) {
@@ -1395,7 +1901,68 @@ function rejectAllPending(reason) {
   }
 }
 
-async function sendCommand(command) {
+async function encryptE2ECommand(e2e, command) {
+  const c = getWebCrypto();
+  if (!c || !c.subtle) throw new Error('Web 端端到端加密需要 HTTPS 或 localhost 访问');
+  const plaintext = utf8Encode(JSON.stringify(command));
+  if (plaintext.length > E2E_MAX_PLAINTEXT_BYTES) {
+    throw new Error('请求内容过大，无法通过端到端加密发送');
+  }
+  const parts = Math.max(1, Math.ceil(plaintext.length / E2E_CHUNK_SIZE));
+  if (parts > E2E_MAX_PARTS) {
+    throw new Error('请求内容过大，无法通过端到端加密发送');
+  }
+  const msgId = bytesToHex(randomBytes(16));
+  const from = 'phone:' + e2e.clientId;
+  const envelopes = [];
+  for (let part = 0; part < parts; part += 1) {
+    const start = part * E2E_CHUNK_SIZE;
+    const end = Math.min(plaintext.length, start + E2E_CHUNK_SIZE);
+    const chunk = plaintext.subarray(start, end);
+    const nonceBytes = randomBytes(12);
+    const nonce = bytesToBase64Url(nonceBytes);
+    e2e.txSeq += 1;
+    if (!Number.isSafeInteger(e2e.txSeq)) throw new Error('端到端加密发送序号异常');
+    const seq = e2e.txSeq;
+    storageSet(e2e.txSeqKey, String(seq));
+    const aad = buildE2EAad({
+      kid: e2e.kid,
+      device: e2e.device,
+      dir: 'up',
+      from: from,
+      seq: seq,
+      msgId: msgId,
+      part: part,
+      parts: parts,
+      nonce: nonce,
+    });
+    const ctBuf = await c.subtle.encrypt({
+      name: 'AES-GCM',
+      iv: nonceBytes,
+      tagLength: 128,
+      additionalData: utf8Encode(aad),
+    }, e2e.kUp, chunk);
+    envelopes.push({
+      e2e: E2E_VERSION,
+      alg: E2E_ALGORITHM,
+      kid: e2e.kid,
+      device: e2e.device,
+      dir: 'up',
+      from: from,
+      seq: seq,
+      msgId: msgId,
+      part: part,
+      parts: parts,
+      nonce: nonce,
+      ct: bytesToBase64Url(new Uint8Array(ctBuf)),
+    });
+  }
+  return envelopes;
+}
+
+async function postEncryptedEnvelope(envelope) {
+  const token = state.token;
+  const device = state.device;
   const controller = new AbortController();
   const timer = setTimeout(function () {
     try { controller.abort(); } catch (_) { /* ignore */ }
@@ -1403,13 +1970,13 @@ async function sendCommand(command) {
   try {
     let response;
     try {
-      response = await fetch(apiUrl('/api/phone/send?device=' + encodeURIComponent(state.device)), {
+      response = await fetch(apiUrl('/api/phone/send?device=' + encodeURIComponent(device)), {
         method: 'POST',
         headers: {
-          'Authorization': 'Bearer ' + state.token,
+          'Authorization': 'Bearer ' + token,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(command),
+        body: JSON.stringify(envelope),
         cache: 'no-store',
         signal: controller.signal,
       });
@@ -1433,12 +2000,47 @@ async function sendCommand(command) {
   }
 }
 
+async function sendCommandEncrypted(command, e2e) {
+  if (state.e2e !== e2e || !e2e.active || !state.running) throw new Error('连接已断开');
+  if (e2e.mismatch) throw new Error(e2eMismatchMessage(e2e.mismatch.peerKid));
+  const envelopes = await encryptE2ECommand(e2e, command);
+  if (state.e2e !== e2e || !e2e.active || !state.running) throw new Error('连接已断开');
+  if (e2e.mismatch) throw new Error(e2eMismatchMessage(e2e.mismatch.peerKid));
+  let last = { ok: true };
+  for (const envelope of envelopes) {
+    if (state.e2e !== e2e || !e2e.active || !state.running) throw new Error('连接已断开');
+    if (e2e.mismatch) throw new Error(e2eMismatchMessage(e2e.mismatch.peerKid));
+    last = await postEncryptedEnvelope(envelope);
+  }
+  return last;
+}
+
+function sendCommand(command) {
+  const e2e = state.e2e;
+  if (!e2e || !e2e.active || !e2e.kUp) return Promise.reject(new Error('端到端加密尚未就绪'));
+  if (e2e.mismatch) return Promise.reject(new Error(e2eMismatchMessage(e2e.mismatch.peerKid)));
+  if (!state.running) return Promise.reject(new Error('尚未连接中继服务器'));
+  const task = e2e.sendChain.then(function () {
+    return sendCommandEncrypted(command, e2e);
+  });
+  e2e.sendChain = task.catch(function () { /* keep chain alive */ });
+  return task;
+}
+
 function request(payload, timeoutMs = REQUEST_TIMEOUT_MS) {
   return new Promise(function (resolve, reject) {
     if (!state.running) { reject(new Error('尚未连接中继服务器')); return; }
     if (!state.relayConnected) { reject(new Error('中继服务器未连接')); return; }
     if (!state.hostOnline) { reject(new Error('电脑端离线')); return; }
     if (!payload || typeof payload !== 'object') { reject(new Error('无效请求')); return; }
+    if (state.e2e && state.e2e.mismatch) {
+      reject(new Error(e2eMismatchMessage(state.e2e.mismatch.peerKid)));
+      return;
+    }
+    if (!state.e2e || !state.e2e.active) {
+      reject(new Error('端到端加密尚未就绪'));
+      return;
+    }
 
     const id = makeId();
     const limit = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : REQUEST_TIMEOUT_MS;
@@ -1592,23 +2194,48 @@ function scheduleResync() {
 
 async function resyncNow() {
   if (!state.running || !state.relayConnected || !state.hostOnline) return;
+  if (state.e2e && state.e2e.mismatch) return;
   const gen = state.generation;
   const tasks = [
     request({ type: 'sessions.list' }).then(function (data) {
       if (state.generation !== gen) return;
       applySessionsData(data);
-    }).catch(function () { /* 状态变化后由下一次同步恢复 */ }),
+    }),
     request({ type: 'meta.get' }).then(function (data) {
       if (state.generation !== gen) return;
       applyMetaData(data);
-    }).catch(function () { /* ignore */ }),
+    }),
   ];
   const sid = state.currentSessionId;
   if (sid) {
-    tasks.push(request({ type: 'session.subscribe', sessionId: sid }).catch(function () {}));
+    tasks.push(request({ type: 'session.subscribe', sessionId: sid }).catch(function (err) {
+      if (state.generation === gen) {
+        console.warn('[relay] session.subscribe failed:', err && err.message ? err.message : err);
+      }
+    }));
     tasks.push(loadCurrentMessages());
   }
-  await Promise.allSettled(tasks);
+  const settled = await Promise.allSettled(tasks);
+  if (!state.running || state.generation !== gen || !state.relayConnected || !state.hostOnline) return;
+  if (state.e2e && state.e2e.mismatch) return;
+  const failed = settled.find(function (item) { return item.status === 'rejected'; });
+  if (failed) {
+    const reason = failed.reason && failed.reason.message ? failed.reason.message : '请求失败';
+    if (reason.indexOf('端到端密钥不匹配') !== -1) return;
+    state.syncError = '同步失败：' + reason + '（请确认电脑端在线且两端端到端密钥一致）';
+    if (!state.syncErrorNotified) {
+      state.syncErrorNotified = true;
+      showToast('端到端加密同步失败：请确认电脑端在线且两端密钥一致', 5000);
+    }
+    if (state.view === 'list') renderSessionList();
+    else if (!state.currentMessages.length) renderChat({});
+  } else {
+    state.syncErrorNotified = false;
+    if (state.syncError) {
+      state.syncError = '';
+      if (state.view === 'list') renderSessionList();
+    }
+  }
 }
 
 /* =========================================================================
@@ -1628,11 +2255,15 @@ function updateHeaderTitle() {
 }
 
 function updateConnectionUI() {
+  updateE2EMismatchUI();
+  const mismatch = state.e2e && state.e2e.mismatch;
   const signature = [
     state.running ? 1 : 0,
     state.relayConnected ? 1 : 0,
     state.hostOnline ? 1 : 0,
     (!state.relayConnected && state.pollFailures > 0) ? 1 : 0,
+    mismatch ? 1 : 0,
+    mismatch ? (mismatch.peerKid || '') : '',
   ].join('|');
   if (signature === state.connSignature) return;
   state.connSignature = signature;
@@ -1644,6 +2275,9 @@ function updateConnectionUI() {
   if (!state.running) {
     style = 'offline';
     label = '未连接';
+  } else if (mismatch) {
+    style = 'offline';
+    label = '密钥不匹配';
   } else if (!state.relayConnected) {
     if (state.pollFailures > 0) {
       style = 'reconnecting';
@@ -1734,6 +2368,7 @@ function renderSessionList() {
   }
   if (!state.sessionsLoaded) {
     ui.listEmpty.classList.remove('hidden');
+    let icon = '…';
     let title = '正在同步会话…';
     let sub = '正在从电脑端获取会话列表，请稍候。';
     if (!state.relayConnected) {
@@ -1742,8 +2377,12 @@ function renderSessionList() {
     } else if (!state.hostOnline) {
       title = '电脑端离线';
       sub = '请确认电脑端 WMobileAgent 已开启远程控制并连接中继，上线后会自动同步。';
+    } else if (state.syncError) {
+      icon = '!';
+      title = '同步失败';
+      sub = state.syncError + '，可点击右上角刷新重试。';
     }
-    ui.listEmpty.replaceChildren(buildEmptyState('…', title, sub));
+    ui.listEmpty.replaceChildren(buildEmptyState(icon, title, sub));
     return;
   }
   if (!sessions.length) {
@@ -2217,7 +2856,8 @@ function goBackToList() {
 
 function updateComposer() {
   const inChat = state.view === 'chat' && Boolean(state.currentSessionId);
-  const online = state.running && state.relayConnected && state.hostOnline;
+  const mismatch = Boolean(state.e2e && state.e2e.mismatch);
+  const online = state.running && state.relayConnected && state.hostOnline && !mismatch;
   const archived = Boolean(state.currentSession && state.currentSession.archived);
   const textLength = ui.messageInput.value.trim().length;
 
@@ -2232,6 +2872,8 @@ function updateComposer() {
     ui.messageInput.placeholder = '会话已归档，仅供查看';
   } else if (!inChat) {
     ui.messageInput.placeholder = '输入消息…';
+  } else if (mismatch) {
+    ui.messageInput.placeholder = '端到端密钥不匹配，已禁止发送';
   } else if (!state.relayConnected) {
     ui.messageInput.placeholder = '正在连接中继服务器…';
   } else if (!state.hostOnline) {
@@ -2244,6 +2886,7 @@ function updateComposer() {
 
   let notice = '';
   if (inChat && archived) notice = '会话已归档，仅供查看';
+  else if (inChat && mismatch) notice = '端到端密钥不匹配，已禁止发送，请重新连接';
   else if (inChat && !state.relayConnected) notice = '与中继服务器断开，正在重连…';
   else if (inChat && !state.hostOnline) notice = '电脑端离线，暂时无法发送消息';
   if (notice) {
@@ -2268,6 +2911,10 @@ function autosizeInput() {
 async function handleSend() {
   const sid = state.currentSessionId;
   if (!sid || state.view !== 'chat' || state.sending) return;
+  if (state.e2e && state.e2e.mismatch) {
+    showToast(e2eMismatchMessage(state.e2e.mismatch.peerKid) + '，已禁止发送');
+    return;
+  }
   if (!state.relayConnected || !state.hostOnline) {
     showToast(!state.relayConnected ? '正在重连中继服务器，请稍候' : '电脑端离线，暂时无法发送');
     return;
@@ -2584,6 +3231,8 @@ function resetAppData() {
   state.stopping = false;
   state.refreshing = false;
   state.connSignature = '';
+  state.syncError = '';
+  state.syncErrorNotified = false;
   renderCache.nodes.clear();
 }
 
@@ -2602,8 +3251,12 @@ function stopApp(options) {
   closeNewSessionModal(true);
   rejectAllPending('连接已断开');
   state.pending.clear();
+  resetE2ERuntime();
   resetAppData();
-  if (opts.clearStored) clearConfig();
+  if (opts.clearStored) {
+    clearConfig();
+    sessionStorageRemove(STORAGE_E2E_KEY);
+  }
   if (!opts.silent) {
     ui.appView.classList.add('hidden');
     ui.appView.setAttribute('aria-hidden', 'true');
@@ -2614,13 +3267,15 @@ function stopApp(options) {
   }
 }
 
-function startApp(token, device, options) {
+function startApp(token, device, e2eRootKey, e2eMaterial, options) {
   const opts = options || {};
   stopApp({ clearStored: false, silent: true });
   state.token = token;
   state.device = device;
   state.running = true;
   resetAppData();
+  initE2ERuntime(e2eMaterial, device);
+  sessionStorageSet(STORAGE_E2E_KEY, e2eRootKey);
   if (!opts.skipSave) saveConfig(token, device);
   ui.tokenInput.value = token;
   ui.deviceInput.value = device;
@@ -2642,7 +3297,9 @@ function startApp(token, device, options) {
 function handleUnauthorized() {
   const token = state.token;
   const device = state.device || 'pc';
+  const storedKey = sessionStorageGet(STORAGE_E2E_KEY);
   stopApp({ clearStored: false, silent: false });
+  if (storedKey && !ui.e2eKeyInput.value) ui.e2eKeyInput.value = storedKey;
   showConnectView('令牌无效，请检查访问令牌', { token: token, device: device });
 }
 
@@ -2679,6 +3336,11 @@ async function preflight(token, device) {
 async function handleConnectSubmit(event) {
   event.preventDefault();
   if (state.connecting) return;
+  if (!isE2ESupported()) {
+    setConnectError('Web 端端到端加密需要 HTTPS 或 localhost 访问');
+    ui.connectBtn.disabled = true;
+    return;
+  }
   const token = ui.tokenInput.value.trim();
   const device = ui.deviceInput.value.trim();
   if (!token) {
@@ -2691,20 +3353,35 @@ async function handleConnectSubmit(event) {
     ui.deviceInput.focus();
     return;
   }
+  const normalizedKey = normalizeE2ERootKey(ui.e2eKeyInput.value);
+  if (!normalizedKey.ok) {
+    setConnectError(normalizedKey.error);
+    ui.e2eKeyInput.focus();
+    return;
+  }
   setConnectError('');
   state.connecting = true;
   ui.connectBtn.disabled = true;
   ui.connectBtn.textContent = '正在连接…';
   try {
+    let material;
+    try {
+      material = await deriveE2EKeyMaterial(normalizedKey.bytes);
+    } catch (_) {
+      setConnectError('无法派生端到端密钥，请重试');
+      return;
+    }
+    ui.e2eKidHint.textContent = '加密指纹：' + material.kid;
+    ui.e2eKidHint.classList.remove('is-invalid');
     const result = await preflight(token, device);
     if (!result.ok) {
       setConnectError(result.error);
       return;
     }
-    startApp(token, device, { skipSave: false });
+    startApp(token, device, normalizedKey.keyText, material, { skipSave: false });
   } finally {
     state.connecting = false;
-    ui.connectBtn.disabled = false;
+    ui.connectBtn.disabled = !isE2ESupported();
     ui.connectBtn.textContent = '连接';
   }
 }
@@ -2715,6 +3392,8 @@ function handleLogout() {
   state.token = '';
   state.device = 'pc';
   clearConfig();
+  sessionStorageRemove(STORAGE_E2E_KEY);
+  ui.e2eKeyInput.value = '';
   showConnectView('', { token: '', device: 'pc' });
 }
 
@@ -2730,6 +3409,16 @@ function bindEvents() {
     ui.tokenInput.type = showing ? 'password' : 'text';
     ui.toggleTokenBtn.textContent = showing ? '显示' : '隐藏';
     ui.toggleTokenBtn.setAttribute('aria-label', showing ? '显示令牌' : '隐藏令牌');
+  });
+
+  ui.toggleE2eKeyBtn.addEventListener('click', function () {
+    const showing = ui.e2eKeyInput.type === 'text';
+    ui.e2eKeyInput.type = showing ? 'password' : 'text';
+    ui.toggleE2eKeyBtn.textContent = showing ? '显示' : '隐藏';
+    ui.toggleE2eKeyBtn.setAttribute('aria-label', showing ? '显示端到端密钥' : '隐藏端到端密钥');
+  });
+  ui.e2eKeyInput.addEventListener('input', function () {
+    void syncE2EKeyHint();
   });
 
   ui.backBtn.addEventListener('click', goBackToList);
@@ -2777,13 +3466,17 @@ function boot() {
 
   const savedToken = storageGet(STORAGE_TOKEN);
   const savedDevice = storageGet(STORAGE_DEVICE) || 'pc';
-  if (savedToken && DEVICE_RE.test(savedDevice)) {
-    startApp(savedToken, savedDevice, { skipSave: true });
-  } else {
-    const device = DEVICE_RE.test(savedDevice) ? savedDevice : 'pc';
-    const message = !API_BASE ? '请通过中继服务器地址（http/https）打开本页面后再连接。' : '';
-    showConnectView(message, { token: savedToken, device: device });
+  const device = DEVICE_RE.test(savedDevice) ? savedDevice : 'pc';
+  // 端到端密钥只保存在 sessionStorage；页面刷新后必须重新输入。
+  sessionStorageRemove(STORAGE_E2E_KEY);
+  ui.e2eKeyInput.value = '';
+  let message = '';
+  if (!isE2ESupported()) {
+    message = 'Web 端端到端加密需要 HTTPS 或 localhost 访问';
+  } else if (!API_BASE) {
+    message = '请通过中继服务器地址（http/https）打开本页面后再连接。';
   }
+  showConnectView(message, { token: savedToken, device: device });
 }
 
 boot();

@@ -64,6 +64,11 @@ dependencies {
     ksp("androidx.room:room-compiler:2.8.5")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation("androidx.camera:camera-core:1.4.2")
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
 
     implementation("com.cefrium:cefrium-sdk-core:0.23.0")
     implementation("com.cefrium:cefrium-native-libre-arm64-v8a:0.23.0")
