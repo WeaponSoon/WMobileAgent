@@ -42,7 +42,7 @@ PoC 在独立临时最小项目中完成，**未修改主仓库代码**。
 ### 验证环境
 
 - Cefrium SDK 0.23.0 / Chromium 158.0.8127.18
-- 依赖：`cefrium-sdk-core` + `cefrium-native-libre-arm64-v8a`（未引入 GMS）
+- 依赖：`cefrium-sdk-core` + `cefrium-native-libre-arm64-v8a`（native 使用 libre 模块，不引入 GMS Cast 依赖；Cefrium 0.23.0 的 Chromium Java 层 MediaRouter/CAF 在加载时会引用 `play-services-cast-framework`，H5 调试页已规避该路径，见 10. 实施记录）
 - 构建链：JDK 25、Gradle 9.7.1、AGP 9.4.1、compileSdk 37、minSdk 29、arm64-v8a
 - 设备：`pixel_6_api35` 模拟器（Android 15 / arm64-v8a）
 
@@ -449,6 +449,7 @@ class CefriumWebRenderEngine(
 3. 在 Cefrium 原生回调栈内直接恢复协程并执行 `browser.close()` 会重入 CEF 导致 `SIGTRAP` 原生崩溃（实测于 `onBeforeNavigate` 拦截重定向）；`CefriumWebRenderEngine.complete()` 改为 `Handler.post` 延后交付结果，保证 cleanup/close 在回调返回后执行。
 4. `Cefrium.setRemoteDebuggingEnabled()` 内部会触发引擎初始化；为保持懒加载，不在 `Application.onCreate` 调用，只在打开 H5 调试浏览器且为 Debug 构建时调用。实测在引擎已初始化后再次开启/关闭远程调试仍生效。
 5. 临时 Profile 名称必须为 1–64 位字母/数字/`-`/`_`，使用 `wmrend-<timestamp>-<8位UUID>`。
+6. `H5BrowserActivity.onResume → CefriumBrowser.onResume → resumeMedia → MediaSession.fromWebContents` 会触发 Chromium MediaRouter/CAF 类加载，`CafBaseMediaRouteProvider` 实现 `com.google.android.gms.cast.framework.SessionManagerListener`。扫码配对引入 `com.google.mlkit:barcode-scanning` 后，其传递依赖 `play-services-base` 使 `ChromiumPlayServicesAvailability.isGmsLinked()` 变为 `true`，于是缺少 GMS Cast 类会在打开内置 H5 浏览器时抛出 `NoClassDefFoundError: org/chromium/components/media_router/caf/CafBaseMediaRouteProvider` 并导致应用崩溃。规避：`H5BrowserActivity` 不再调用 `CefriumBrowser.onResume()/onPause()`，改为直接调用 `setPageVisible()` 与 `setAudioMuted()` 同步前后台页面可见性和音频静音，不触发 `MediaSession/MediaRouter/CAF` 路径，也不引入 GMS Cast 依赖（实测在禁用/无 Google Play 服务的设备上打开 H5 浏览器不再崩溃或弹出 Google Play services 提示）。
 
 ### 待真机验证与后续
 

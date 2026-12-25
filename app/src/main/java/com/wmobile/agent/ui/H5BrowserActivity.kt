@@ -611,11 +611,21 @@ class H5BrowserActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        runCatching { browser?.onResume() }
+        // 不调用 CefriumBrowser.onResume()：其内部 resumeMedia() 会经
+        // MediaSession.fromWebContents 触发 BrowserMediaRouter/CAF 类加载，
+        // 在缺少 GMS Cast 类的设备上会抛出 NoClassDefFoundError 并导致进程崩溃。
+        // 这里只同步页面可见性与音频静音状态，不触碰 MediaSession/MediaRouter。
+        runCatching {
+            browser?.setAudioMuted(false)
+            browser?.setPageVisible(true)
+        }
     }
 
     override fun onPause() {
-        runCatching { browser?.onPause() }
+        runCatching {
+            browser?.setPageVisible(false)
+            browser?.setAudioMuted(true)
+        }
         super.onPause()
     }
 
