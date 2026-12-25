@@ -50,6 +50,7 @@ import com.wmobile.agent.network.WebFetchCallResult
 import com.wmobile.agent.network.WebFetchService
 import com.wmobile.agent.network.WebSearchCallResult
 import com.wmobile.agent.network.WebSearchService
+import com.wmobile.agent.remote.ModelRelayConfig
 import com.wmobile.agent.runtime.ContextUsageSnapshot
 import com.wmobile.agent.runtime.SessionManager
 import com.wmobile.agent.runtime.TitleGenerationEvent
@@ -2478,26 +2479,10 @@ class AgentViewModel(
     fun saveProvider(provider: ProviderConfig) {
         viewModelScope.launch {
             try {
-                if (provider.name.isBlank()) throw IllegalArgumentException("请输入供应商名称")
-                if (provider.baseUrl.isBlank()) throw IllegalArgumentException("请输入 Base URL")
-                if (provider.modelsUrl.isBlank()) throw IllegalArgumentException("请输入 Models URL")
-                val cleaned = provider.copy(
-                    name = provider.name.trim(),
-                    baseUrl = provider.baseUrl.trim(),
-                    modelsUrl = provider.modelsUrl.trim(),
-                    apiKey = provider.apiKey.trim(),
-                    userAgent = provider.userAgent.trim().ifBlank { "WMobileAgent/1.0" },
-                    headers = provider.headers
-                        .mapKeys { it.key.trim() }
-                        .filterKeys { it.isNotEmpty() }
-                        .mapValues { it.value.trim() },
-                )
-                EndpointSecurityPolicy.validateProviderEndpoint(cleaned.baseUrl, cleaned.allowCleartext)?.let {
-                    throw IllegalArgumentException("Base URL：$it")
+                ModelRelayConfig.validateForSave(provider)?.let {
+                    throw IllegalArgumentException(it)
                 }
-                EndpointSecurityPolicy.validateProviderEndpoint(cleaned.modelsUrl, cleaned.allowCleartext)?.let {
-                    throw IllegalArgumentException("Models URL：$it")
-                }
+                val cleaned = ModelRelayConfig.normalize(provider)
                 repository.saveProvider(cleaned)
                 toast("已保存供应商：${cleaned.name}")
             } catch (t: Throwable) {
@@ -2839,7 +2824,7 @@ class AgentViewModel(
             while (isActive) {
                 val now = System.currentTimeMillis()
                 val supported = providers.value.filter {
-                    ProviderQuotaKind.fromProviderId(it.id) != null
+                    ProviderQuotaKind.fromProviderId(it.id) != null && !it.e2eRelayEnabled
                 }
                 var nextWake = now + QUOTA_REFRESH_INTERVAL_MS
                 supported.forEach { provider ->
@@ -2866,11 +2851,14 @@ class AgentViewModel(
     fun refreshProviderQuota(providerId: String) {
         if (!quotaVisible) return
         val provider = providers.value.firstOrNull { it.id == providerId } ?: return
+        if (provider.e2eRelayEnabled) return
         maybeRefreshProviderQuota(provider, manual = true)
     }
 
     private fun syncProviderQuotas(list: List<ProviderConfig>) {
-        val supported = list.filter { ProviderQuotaKind.fromProviderId(it.id) != null }
+        val supported = list.filter {
+            ProviderQuotaKind.fromProviderId(it.id) != null && !it.e2eRelayEnabled
+        }
         val supportedIds = supported.map { it.id }.toSet()
         quotaCache.keys.retainAll(supportedIds)
         quotaJobs.keys.filter { it !in supportedIds }.forEach { id ->
@@ -2899,6 +2887,7 @@ class AgentViewModel(
 
     private fun maybeRefreshProviderQuota(provider: ProviderConfig, manual: Boolean) {
         if (!quotaVisible) return
+        if (provider.e2eRelayEnabled) return
         if (ProviderQuotaKind.fromProviderId(provider.id) == null) return
         val now = System.currentTimeMillis()
         val fp = quotaFingerprint(provider)
@@ -2982,6 +2971,10 @@ class AgentViewModel(
             provider.modelsUrl.trim(),
             provider.userAgent.trim(),
             headers,
+            provider.allowCleartext.toString(),
+            provider.e2eRelayEnabled.toString(),
+            provider.e2eRelayKey.trim(),
+            provider.e2eRelayDeviceId.trim(),
         ).joinToString("\u0000")
     }
 

@@ -44,14 +44,21 @@ class RoomAgentRepository(
         messageDao.observeBySession(sessionId).map { rows -> rows.map { it.toDomain() } }
 
     override fun observeProviders(): Flow<List<ProviderConfig>> =
-        providerDao.observeAll().map { rows -> rows.map { it.toDomain(decryptApiKey(it)) } }
+        providerDao.observeAll().map { rows ->
+            rows.map { it.toDomain(decryptApiKey(it), decryptE2eRelayKey(it)) }
+        }
 
     override fun observeModels(): Flow<List<ModelConfig>> =
         modelDao.observeAll().map { rows -> rows.map { it.toDomain() } }
 
     override suspend fun ensureDefaults() {
         ProviderTemplates.defaults.forEach { provider ->
-            providerDao.insertIgnore(provider.toEntity(cipher.encrypt(provider.apiKey)))
+            providerDao.insertIgnore(
+                provider.toEntity(
+                    encryptedApiKey = cipher.encrypt(provider.apiKey),
+                    encryptedE2eRelayKey = cipher.encrypt(provider.e2eRelayKey),
+                ),
+            )
         }
     }
 
@@ -60,7 +67,7 @@ class RoomAgentRepository(
     override suspend fun getSession(id: String): Session? = sessionDao.get(id)?.toDomain()
 
     override suspend fun getProvider(id: String): ProviderConfig? = providerDao.get(id)?.let { row ->
-        row.toDomain(decryptApiKey(row))
+        row.toDomain(decryptApiKey(row), decryptE2eRelayKey(row))
     }
 
     override suspend fun getModel(id: String): ModelConfig? = modelDao.get(id)?.toDomain()
@@ -85,7 +92,12 @@ class RoomAgentRepository(
     }
 
     override suspend fun saveProvider(provider: ProviderConfig) {
-        providerDao.upsert(provider.toEntity(cipher.encrypt(provider.apiKey)))
+        providerDao.upsert(
+            provider.toEntity(
+                encryptedApiKey = cipher.encrypt(provider.apiKey),
+                encryptedE2eRelayKey = cipher.encrypt(provider.e2eRelayKey),
+            ),
+        )
     }
 
     override suspend fun deleteProvider(id: String) {
@@ -160,6 +172,18 @@ class RoomAgentRepository(
         }
     }
 
+    private fun decryptE2eRelayKey(row: ProviderEntity): String {
+        return try {
+            cipher.decrypt(row.encryptedE2eRelayKey)
+        } catch (e: ApiKeyDecryptionException) {
+            val detail = (e.message ?: "端到端密钥解密失败").replace("API 密钥", "端到端密钥")
+            throw ApiKeyDecryptionException(
+                "供应商“${row.name}”（${row.id}）的 $detail",
+                e.cause ?: e,
+            )
+        }
+    }
+
     private fun Workspace.toEntity() = WorkspaceEntity(
         id = id,
         name = name,
@@ -214,7 +238,10 @@ class RoomAgentRepository(
         updatedAt = updatedAt,
     )
 
-    private fun ProviderConfig.toEntity(encryptedApiKey: String) = ProviderEntity(
+    private fun ProviderConfig.toEntity(
+        encryptedApiKey: String,
+        encryptedE2eRelayKey: String,
+    ) = ProviderEntity(
         id = id,
         name = name,
         protocol = protocol.name,
@@ -224,9 +251,12 @@ class RoomAgentRepository(
         headersJson = json.encodeToString(headerSerializer, headers),
         userAgent = userAgent,
         allowCleartext = allowCleartext,
+        e2eRelayEnabled = e2eRelayEnabled,
+        encryptedE2eRelayKey = encryptedE2eRelayKey,
+        e2eRelayDeviceId = e2eRelayDeviceId.ifBlank { "pc" },
     )
 
-    private fun ProviderEntity.toDomain(apiKey: String) = ProviderConfig(
+    private fun ProviderEntity.toDomain(apiKey: String, e2eRelayKey: String) = ProviderConfig(
         id = id,
         name = name,
         protocol = decodeProtocol(protocol),
@@ -236,6 +266,9 @@ class RoomAgentRepository(
         headers = decodeHeaders(headersJson),
         userAgent = userAgent,
         allowCleartext = allowCleartext,
+        e2eRelayEnabled = e2eRelayEnabled,
+        e2eRelayKey = e2eRelayKey,
+        e2eRelayDeviceId = e2eRelayDeviceId.ifBlank { "pc" },
     )
 
     private fun ModelConfig.toEntity() = ModelEntity(

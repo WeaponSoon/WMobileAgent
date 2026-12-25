@@ -86,6 +86,12 @@ data class ProviderEntity(
     val userAgent: String,
     @ColumnInfo(defaultValue = "0")
     val allowCleartext: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val e2eRelayEnabled: Boolean = false,
+    @ColumnInfo(defaultValue = "''")
+    val encryptedE2eRelayKey: String = "",
+    @ColumnInfo(defaultValue = "'pc'")
+    val e2eRelayDeviceId: String = "pc",
 )
 
 @Entity(

@@ -16,6 +16,9 @@ data class ProviderConfig(
     val headers: Map<String, String> = emptyMap(),
     val userAgent: String = "WMobileAgent/1.0",
     val allowCleartext: Boolean = false,
+    val e2eRelayEnabled: Boolean = false,
+    val e2eRelayKey: String = "",
+    val e2eRelayDeviceId: String = "pc",
 )
 
 @Serializable

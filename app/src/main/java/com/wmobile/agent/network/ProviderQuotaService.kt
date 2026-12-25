@@ -42,6 +42,9 @@ class DefaultProviderQuotaService(
     }
 
     override suspend fun query(provider: ProviderConfig): ProviderQuotaResult {
+        if (provider.e2eRelayEnabled) {
+            return ProviderQuotaResult.Success(ProviderQuotaData.Unsupported)
+        }
         val kind = ProviderQuotaKind.fromProviderId(provider.id)
             ?: return ProviderQuotaResult.Success(ProviderQuotaData.Unsupported)
         if (kind == ProviderQuotaKind.OPENCODE_ZEN) {

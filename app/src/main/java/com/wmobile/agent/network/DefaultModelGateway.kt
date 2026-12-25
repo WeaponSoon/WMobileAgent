@@ -11,6 +11,11 @@ import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.ProviderTemplates
 import com.wmobile.agent.domain.TokenUsage
 import com.wmobile.agent.domain.ToolCall
+import com.wmobile.agent.remote.ModelRelayConfig
+import com.wmobile.agent.remote.ModelRelayE2E
+import com.wmobile.agent.remote.ModelRelayException
+import com.wmobile.agent.remote.ModelRelaySseParser
+import com.wmobile.agent.remote.ModelRelayTransport
 import com.wmobile.agent.tools.ToolDefinition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +24,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -43,6 +49,7 @@ import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import java.io.File
 import java.io.IOException
+import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -53,9 +60,11 @@ class ModelGatewayException(message: String, cause: Throwable? = null) : Excepti
 
 class DefaultModelGateway(
     private val client: OkHttpClient = defaultClient(),
+    private val relayTransport: ModelRelayTransport = ModelRelayTransport(client),
 ) : ModelGateway {
 
     override suspend fun listModels(provider: ProviderConfig): List<DiscoveredModel> {
+        if (provider.e2eRelayEnabled) return listModelsViaRelay(provider)
         val url = provider.modelsUrl.ifBlank { provider.baseUrl.trimEnd('/') + "/models" }
         EndpointSecurityPolicy.validateProviderEndpoint(url, provider.allowCleartext)?.let { error ->
             throw ModelGatewayException(error)
@@ -123,7 +132,11 @@ class DefaultModelGateway(
         tools: List<ToolDefinition>,
         sessionId: String,
         reasoningLevel: String?,
-    ): Flow<ChatEvent> = callbackFlow {
+    ): Flow<ChatEvent> {
+        if (provider.e2eRelayEnabled) {
+            return streamChatViaRelay(provider, model, messages, tools, sessionId, reasoningLevel)
+        }
+        return callbackFlow {
         EndpointSecurityPolicy.validateProviderEndpoint(provider.baseUrl, provider.allowCleartext)?.let { error ->
             close(ModelGatewayException(error))
             return@callbackFlow
@@ -199,6 +212,212 @@ class DefaultModelGateway(
         val source = EventSources.createFactory(effectiveClient).newEventSource(request, listener)
         awaitClose { source.cancel() }
     }.buffer(Channel.UNLIMITED)
+    }
+
+    private suspend fun listModelsViaRelay(provider: ProviderConfig): List<DiscoveredModel> {
+        ModelRelayConfig.validate(provider)?.let { error ->
+            throw ModelGatewayException(error)
+        }
+        val response = try {
+            val exchange = relayTransport.open(provider, "GET", "/models")
+            try {
+                exchange.collectResponse()
+            } catch (t: Throwable) {
+                exchange.cancel()
+                throw t
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            val message = if (t is ModelRelayException) {
+                sanitizeRelayFailure(t, provider)
+            } else {
+                "无法连接模型服务获取模型列表：${sanitizeRelayFailure(t, provider)}"
+            }
+            throw ModelGatewayException(message, t)
+        }
+        val bodyText = response.bodyText()
+        if (response.status !in 200..299) {
+            throw ModelGatewayException(
+                "获取模型列表失败（HTTP ${response.status}）：${
+                    sanitizeForProvider(extractServiceError(bodyText, provider.apiKey), provider)
+                }",
+            )
+        }
+        val root = try {
+            json.parseToJsonElement(bodyText)
+        } catch (t: Throwable) {
+            throw ModelGatewayException("解析模型列表失败：${sanitizeRelayFailure(t, provider)}", t)
+        }
+        return try {
+            parseModels(root)
+        } catch (t: Throwable) {
+            throw ModelGatewayException("解析模型列表失败：${sanitizeRelayFailure(t, provider)}", t)
+        }
+    }
+
+    private fun streamChatViaRelay(
+        provider: ProviderConfig,
+        model: ModelConfig,
+        messages: List<ApiMessage>,
+        tools: List<ToolDefinition>,
+        sessionId: String,
+        reasoningLevel: String?,
+    ): Flow<ChatEvent> = callbackFlow<ChatEvent> {
+        ModelRelayConfig.validate(provider)?.let { error ->
+            close(ModelGatewayException(error))
+            return@callbackFlow
+        }
+        val bodyJson = try {
+            buildOpenAiBody(provider, model, messages, tools, reasoningLevel)
+        } catch (t: Throwable) {
+            close(ModelGatewayException("构建模型请求失败：${sanitizeRelayFailure(t, provider)}", t))
+            return@callbackFlow
+        }
+        val exchange = try {
+            relayTransport.open(
+                provider = provider,
+                method = "POST",
+                path = "/chat/completions",
+                body = bodyJson.toByteArray(StandardCharsets.UTF_8),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            val message = if (t is ModelRelayException) {
+                sanitizeRelayFailure(t, provider)
+            } else {
+                "模型流式连接失败：${sanitizeRelayFailure(t, provider)}"
+            }
+            close(ModelGatewayException(message, t))
+            return@callbackFlow
+        }
+
+        try {
+        var finishedEmitted = false
+        var normalDone = false
+        var failedBeforeClose = false
+        val anthropicState = AnthropicStreamState()
+        val openAiState = OpenAiStreamState(provider.id, model.remoteId)
+
+        fun emit(event: ChatEvent) {
+            if (event is ChatEvent.Finished) finishedEmitted = true
+            trySend(event)
+        }
+
+        fun emitOpenAiProviderContentOnce() {
+            openAiState.finalizeProviderContent()?.let { emit(ChatEvent.ProviderContent(it)) }
+        }
+
+        val streamJob = launch {
+            try {
+                val head = exchange.awaitResponse()
+                if (head.status !in 200..299) {
+                    val bodyText = try {
+                        String(exchange.collectBody(), StandardCharsets.UTF_8)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    failedBeforeClose = true
+                    emitOpenAiProviderContentOnce()
+                    close(
+                        ModelGatewayException(
+                            "模型服务返回错误（HTTP ${head.status}）：${
+                                sanitizeForProvider(extractServiceError(bodyText, provider.apiKey), provider)
+                            }",
+                        ),
+                    )
+                    return@launch
+                }
+                val parser = ModelRelaySseParser { data ->
+                    if (normalDone || failedBeforeClose) return@ModelRelaySseParser
+                    try {
+                        val parsed = parseSseData(
+                            ApiProtocol.OPENAI,
+                            data,
+                            provider.apiKey,
+                            anthropicState,
+                            openAiState,
+                        )
+                        parsed.events.forEach { emit(it) }
+                        if (parsed.done) {
+                            if (!finishedEmitted) {
+                                trySend(ChatEvent.Finished())
+                                finishedEmitted = true
+                            }
+                            normalDone = true
+                        }
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        failedBeforeClose = true
+                        emitOpenAiProviderContentOnce()
+                        val message = when (t) {
+                            is ModelGatewayException -> sanitizeForProvider(t.message ?: "模型服务返回错误", provider)
+                            else -> "解析模型流式响应失败：${sanitizeRelayFailure(t, provider)}"
+                        }
+                        close(ModelGatewayException(message, t))
+                    }
+                }
+                while (!normalDone && !failedBeforeClose) {
+                    val chunk = exchange.readBodyChunk() ?: break
+                    if (chunk.isNotEmpty()) parser.feed(chunk)
+                }
+                if (!normalDone && !failedBeforeClose) {
+                    parser.finish()
+                }
+                if (failedBeforeClose) {
+                    exchange.cancel()
+                    return@launch
+                }
+                if (normalDone) {
+                    exchange.release()
+                    close()
+                    return@launch
+                }
+                emitOpenAiProviderContentOnce()
+                if (!finishedEmitted) {
+                    trySend(ChatEvent.Finished())
+                    finishedEmitted = true
+                }
+                close()
+            } catch (e: CancellationException) {
+                exchange.cancel()
+                throw e
+            } catch (t: Throwable) {
+                emitOpenAiProviderContentOnce()
+                val message = when (t) {
+                    is ModelGatewayException -> sanitizeForProvider(t.message ?: "模型服务返回错误", provider)
+                    is ModelRelayException -> sanitizeRelayFailure(t, provider)
+                    else -> "模型流式连接失败：${sanitizeRelayFailure(t, provider)}"
+                }
+                failedBeforeClose = true
+                close(ModelGatewayException(message, t))
+                exchange.cancel()
+            }
+        }
+        awaitClose {
+            streamJob.cancel()
+            exchange.cancel()
+        }
+        } catch (e: CancellationException) {
+            exchange.cancel()
+            throw e
+        }
+    }.buffer(Channel.UNLIMITED)
+
+    private fun sanitizeForProvider(text: String, provider: ProviderConfig): String {
+        var value = sanitize(text, provider.apiKey)
+        val rawKey = provider.e2eRelayKey.trim()
+        if (rawKey.isNotEmpty()) value = value.replace(rawKey, "***")
+        val normalizedKey = ModelRelayE2E.normalizeKey(provider.e2eRelayKey)
+        if (normalizedKey.isNotEmpty()) value = value.replace(normalizedKey, "***")
+        return value
+    }
+
+    private fun sanitizeRelayFailure(t: Throwable, provider: ProviderConfig): String =
+        sanitizeForProvider(t.message ?: t.javaClass.simpleName, provider).take(500)
 
     private fun clientFor(provider: ProviderConfig, url: String): OkHttpClient {
         val restrictDns = url.trim().startsWith("http://", ignoreCase = true)

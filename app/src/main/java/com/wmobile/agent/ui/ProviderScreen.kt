@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -80,6 +81,9 @@ import com.wmobile.agent.domain.ProviderQuotaData
 import com.wmobile.agent.domain.ProviderQuotaKind
 import com.wmobile.agent.domain.ProviderTemplates
 import com.wmobile.agent.domain.ToolStepLimit
+import com.wmobile.agent.remote.ModelRelayConfig
+import com.wmobile.agent.remote.ModelRelayE2E
+import com.wmobile.agent.remote.ModelRelayPairing
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -404,6 +408,9 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     protocol = protocol,
                     baseUrl = "",
                     modelsUrl = "",
+                    e2eRelayEnabled = false,
+                    e2eRelayKey = "",
+                    e2eRelayDeviceId = ModelRelayConfig.DEFAULT_DEVICE_ID,
                 )
                 draftProvider = draft
                 editingProviderId = draft.id
@@ -1447,6 +1454,20 @@ private fun ProviderCard(
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                 }
+                if (provider.e2eRelayEnabled) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                    ) {
+                        Text(
+                            text = "端到端加密",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
+                }
                 if (isDefaultTemplate) {
                     Spacer(Modifier.width(6.dp))
                     Surface(
@@ -1508,7 +1529,7 @@ private fun ProviderCard(
                     },
                 )
             }
-            val quotaKind = ProviderQuotaKind.fromProviderId(provider.id)
+            val quotaKind = if (provider.e2eRelayEnabled) null else ProviderQuotaKind.fromProviderId(provider.id)
             if (quotaKind != null) {
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 ProviderQuotaSection(
@@ -1830,55 +1851,105 @@ private fun ProviderEditor(
     var showApiKey by rememberSaveable(providerId) { mutableStateOf(false) }
     var userAgent by rememberSaveable(providerId) { mutableStateOf(initialProvider.userAgent) }
     var allowCleartext by rememberSaveable(providerId) { mutableStateOf(initialProvider.allowCleartext) }
+    var e2eRelayEnabled by rememberSaveable(providerId) { mutableStateOf(initialProvider.e2eRelayEnabled) }
+    var e2eRelayKey by rememberSaveable(providerId) { mutableStateOf(initialProvider.e2eRelayKey) }
+    var showE2eRelayKey by rememberSaveable(providerId) { mutableStateOf(false) }
+    var e2eRelayDeviceId by rememberSaveable(providerId) {
+        mutableStateOf(initialProvider.e2eRelayDeviceId.ifBlank { ModelRelayConfig.DEFAULT_DEVICE_ID })
+    }
     var showCleartextConfirm by remember(providerId) { mutableStateOf(false) }
+    var showModelRelayScanner by remember { mutableStateOf(false) }
     var headers by remember(providerId) {
         mutableStateOf(initialProvider.headers.map { HeaderEntry(it.key, it.value) })
     }
     var validationError by rememberSaveable(providerId) { mutableStateOf<String?>(null) }
 
     val hasCleartextEndpoint = baseUrl.trim().startsWith("http://", ignoreCase = true) ||
-        modelsUrl.trim().startsWith("http://", ignoreCase = true)
+        (!e2eRelayEnabled && modelsUrl.trim().startsWith("http://", ignoreCase = true))
+    val e2eKeyError = if (e2eRelayEnabled) ModelRelayE2E.validateKey(e2eRelayKey) else null
+    val e2eDeviceError = if (
+        e2eRelayEnabled &&
+        (e2eRelayDeviceId.trim().isEmpty() || !ModelRelayE2E.DEVICE_PATTERN.matches(e2eRelayDeviceId.trim()))
+    ) {
+        ModelRelayConfig.DEVICE_ERROR_MESSAGE
+    } else {
+        null
+    }
+    val e2eTokenError = if (e2eRelayEnabled && apiKey.isBlank()) ModelRelayConfig.TOKEN_REQUIRED_MESSAGE else null
+    val e2eProtocolError = if (e2eRelayEnabled && protocol != ApiProtocol.OPENAI) {
+        ModelRelayConfig.PROTOCOL_ERROR_MESSAGE
+    } else {
+        null
+    }
+    val e2eFingerprint = remember(e2eRelayKey) {
+        if (e2eRelayEnabled) ModelRelayE2E.keyFingerprint(e2eRelayKey) else null
+    }
 
     var showModelEditor by remember { mutableStateOf(false) }
     var editingModel by remember { mutableStateOf<ModelConfig?>(null) }
     var deleteModelTarget by remember { mutableStateOf<ModelConfig?>(null) }
 
-    fun buildProvider(): ProviderConfig = ProviderConfig(
-        id = providerId,
-        name = name.trim(),
-        protocol = protocol,
-        baseUrl = baseUrl.trim(),
-        modelsUrl = modelsUrl.trim(),
-        apiKey = apiKey.trim(),
-        headers = headers.mapNotNull { entry ->
-            val key = entry.key.trim()
-            if (key.isEmpty()) null else key to entry.value.trim()
-        }.toMap(),
-        userAgent = userAgent.trim().ifBlank { "WMobileAgent/1.0" },
-        allowCleartext = allowCleartext && hasCleartextEndpoint,
-    )
+    fun buildProvider(): ProviderConfig {
+        val effectiveBaseUrl = baseUrl.trim()
+        val effectiveModelsUrl = if (e2eRelayEnabled) {
+            if (effectiveBaseUrl.isEmpty()) "" else effectiveBaseUrl.trimEnd('/') + "/models"
+        } else {
+            modelsUrl.trim()
+        }
+        return ProviderConfig(
+            id = providerId,
+            name = name.trim(),
+            protocol = protocol,
+            baseUrl = effectiveBaseUrl,
+            modelsUrl = effectiveModelsUrl,
+            apiKey = apiKey.trim(),
+            headers = headers.mapNotNull { entry ->
+                val key = entry.key.trim()
+                if (key.isEmpty()) null else key to entry.value.trim()
+            }.toMap(),
+            userAgent = userAgent.trim().ifBlank { "WMobileAgent/1.0" },
+            allowCleartext = allowCleartext && hasCleartextEndpoint,
+            e2eRelayEnabled = e2eRelayEnabled,
+            e2eRelayKey = e2eRelayKey.trim(),
+            e2eRelayDeviceId = e2eRelayDeviceId.trim(),
+        )
+    }
 
     fun saveProvider() {
-        val error = when {
-            name.isBlank() -> "请输入供应商名称"
-            baseUrl.isBlank() -> "请输入 Base URL"
-            modelsUrl.isBlank() -> "请输入 Models URL"
-            else -> {
-                val baseError = EndpointSecurityPolicy.validateProviderEndpoint(baseUrl, allowCleartext)
-                val modelsError = EndpointSecurityPolicy.validateProviderEndpoint(modelsUrl, allowCleartext)
-                when {
-                    baseError != null -> "Base URL：$baseError"
-                    modelsError != null -> "Models URL：$modelsError"
-                    else -> null
-                }
-            }
-        }
+        val candidate = buildProvider()
+        val error = ModelRelayConfig.validateForSave(candidate)
         if (error != null) {
             validationError = error
         } else {
             validationError = null
-            viewModel.saveProvider(buildProvider())
+            viewModel.saveProvider(candidate)
         }
+    }
+
+    if (showModelRelayScanner) {
+        QrScannerScreen(
+            onClose = { showModelRelayScanner = false },
+            subtitle = "扫描 Mac 端模型宿主导出的配对二维码",
+            invalidMessage = "二维码内容无效，请扫描 Mac 端模型宿主配对二维码",
+            hint = "将 Mac 端模型宿主配对二维码放入取景框，二维码包含中转地址、客户端令牌与端到端密钥",
+            backContentDescription = "返回模型中转设置",
+            onResult = { raw ->
+                val parsed = ModelRelayPairing.parse(raw)
+                if (parsed == null) {
+                    false
+                } else {
+                    parsed.relayUrl?.let { baseUrl = it }
+                    parsed.deviceId?.let { e2eRelayDeviceId = it }
+                    parsed.token?.let { apiKey = it }
+                    parsed.e2eKey?.let { e2eRelayKey = it }
+                    e2eRelayEnabled = true
+                    validationError = null
+                    showModelRelayScanner = false
+                    true
+                }
+            },
+        )
+        return
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1950,8 +2021,75 @@ private fun ProviderEditor(
                         ChoiceChip(
                             text = option.name,
                             selected = protocol == option,
-                            onClick = { protocolName = option.name },
+                            onClick = {
+                                protocolName = option.name
+                                if (option != ApiProtocol.OPENAI && e2eRelayEnabled) {
+                                    e2eRelayEnabled = false
+                                    validationError = "端到端加密中转仅支持 OpenAI 协议，已关闭该选项"
+                                } else {
+                                    validationError = null
+                                }
+                            },
                         )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "端到端加密中转",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "通过中继服务器连接 Mac 端模型宿主，提示词与回复端到端加密",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = e2eRelayEnabled,
+                            enabled = protocol == ApiProtocol.OPENAI || e2eRelayEnabled,
+                            onCheckedChange = { checked ->
+                                if (checked && protocol != ApiProtocol.OPENAI) {
+                                    validationError = ModelRelayConfig.PROTOCOL_ERROR_MESSAGE
+                                } else {
+                                    e2eRelayEnabled = checked
+                                    validationError = null
+                                }
+                            },
+                        )
+                    }
+                    if (e2eProtocolError != null) {
+                        Text(
+                            text = e2eProtocolError,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    if (e2eRelayEnabled) {
+                        OutlinedButton(
+                            onClick = { showModelRelayScanner = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("扫描配对二维码")
+                        }
                     }
                 }
             }
@@ -1962,23 +2100,27 @@ private fun ProviderEditor(
                     baseUrl = it
                     validationError = null
                 },
-                label = { Text("Base URL") },
-                placeholder = { Text("https://api.example.com/v1") },
+                label = { Text(if (e2eRelayEnabled) "中转服务器地址" else "Base URL") },
+                placeholder = {
+                    Text(if (e2eRelayEnabled) "https://relay.example.com:18789" else "https://api.example.com/v1")
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            OutlinedTextField(
-                value = modelsUrl,
-                onValueChange = {
-                    modelsUrl = it
-                    validationError = null
-                },
-                label = { Text("Models URL") },
-                placeholder = { Text("https://api.example.com/v1/models") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (!e2eRelayEnabled) {
+                OutlinedTextField(
+                    value = modelsUrl,
+                    onValueChange = {
+                        modelsUrl = it
+                        validationError = null
+                    },
+                    label = { Text("Models URL") },
+                    placeholder = { Text("https://api.example.com/v1/models") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
 
             if (hasCleartextEndpoint) {
                 Surface(
@@ -2032,8 +2174,11 @@ private fun ProviderEditor(
 
             OutlinedTextField(
                 value = apiKey,
-                onValueChange = { apiKey = it },
-                label = { Text("API Key") },
+                onValueChange = {
+                    apiKey = it
+                    validationError = null
+                },
+                label = { Text(if (e2eRelayEnabled) "中继客户端令牌（API Key）" else "API Key") },
                 singleLine = true,
                 visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
@@ -2043,6 +2188,81 @@ private fun ProviderEditor(
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            if (e2eTokenError != null) {
+                Text(
+                    text = e2eTokenError,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+
+            if (e2eRelayEnabled) {
+                OutlinedTextField(
+                    value = e2eRelayKey,
+                    onValueChange = {
+                        e2eRelayKey = it
+                        validationError = null
+                    },
+                    label = { Text("端到端密钥") },
+                    placeholder = { Text("32 字节随机密钥的 Base64URL 文本，可粘贴或扫码") },
+                    singleLine = true,
+                    isError = e2eKeyError != null,
+                    visualTransformation = if (showE2eRelayKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(onClick = { showE2eRelayKey = !showE2eRelayKey }) {
+                            Text(if (showE2eRelayKey) "隐藏" else "显示")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (e2eKeyError != null) {
+                    Text(
+                        text = e2eKeyError,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                } else if (e2eFingerprint != null) {
+                    Text(
+                        text = "端到端密钥指纹：$e2eFingerprint",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                OutlinedTextField(
+                    value = e2eRelayDeviceId,
+                    onValueChange = {
+                        e2eRelayDeviceId = it
+                        validationError = null
+                    },
+                    label = { Text("设备 ID（默认 pc，需与 Mac 端一致）") },
+                    placeholder = { Text("pc") },
+                    singleLine = true,
+                    isError = e2eDeviceError != null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (e2eDeviceError != null) {
+                    Text(
+                        text = e2eDeviceError,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "中继服务器只转发密文；本地模型的真实 API Key 只保存在 Mac 宿主。请确保中继地址、中继客户端令牌、端到端密钥与设备 ID 与 Mac 端模型宿主配置一致。",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
 
             OutlinedTextField(
                 value = userAgent,
@@ -2712,7 +2932,7 @@ private fun NewProviderDialog(
                     }
                 }
                 Text(
-                    text = "创建后可在编辑页配置 Base URL、Models URL、API Key、User-Agent 与自定义 Headers。",
+                    text = "创建后可在编辑页配置 Base URL、Models URL、API Key、User-Agent、Headers 与端到端加密中转。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

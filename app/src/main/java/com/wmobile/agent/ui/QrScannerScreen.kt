@@ -72,6 +72,10 @@ private fun qrScanner(): BarcodeScanner = BarcodeScanning.getClient(
 fun QrScannerScreen(
     onClose: () -> Unit,
     onResult: (String) -> Boolean,
+    subtitle: String = "扫描电脑端“远程控制 → 显示配对二维码”",
+    invalidMessage: String = "二维码内容无效，请扫描电脑端 WMobileAgent 的配对二维码",
+    hint: String = "将电脑端配对二维码放入取景框，二维码包含中继地址、令牌与端到端密钥",
+    backContentDescription: String = "返回连接设置",
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -96,7 +100,7 @@ fun QrScannerScreen(
         if (onResult(raw)) {
             handled.set(true)
         } else {
-            error = "二维码内容无效，请扫描电脑端 WMobileAgent 的配对二维码"
+            error = invalidMessage
         }
     }
 
@@ -115,7 +119,7 @@ fun QrScannerScreen(
                     Column {
                         Text("扫描配对二维码")
                         Text(
-                            text = "扫描电脑端“远程控制 → 显示配对二维码”",
+                            text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -123,7 +127,7 @@ fun QrScannerScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = onClose) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回连接设置")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = backContentDescription)
                     }
                 },
                 actions = {
@@ -183,7 +187,7 @@ fun QrScannerScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = error ?: "将电脑端配对二维码放入取景框，二维码包含中继地址、令牌与端到端密钥",
+                            text = error ?: hint,
                             color = if (error != null) MaterialTheme.colorScheme.error else Color.White,
                             style = MaterialTheme.typography.bodySmall,
                             textAlign = TextAlign.Center,

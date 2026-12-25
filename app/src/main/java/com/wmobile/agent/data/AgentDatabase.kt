@@ -18,7 +18,7 @@ import java.io.File
         WebSearchConfigEntity::class,
         WebFetchConfigEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 abstract class AgentDatabase : RoomDatabase() {
@@ -226,6 +226,14 @@ abstract class AgentDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE providers ADD COLUMN e2eRelayEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE providers ADD COLUMN encryptedE2eRelayKey TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE providers ADD COLUMN e2eRelayDeviceId TEXT NOT NULL DEFAULT 'pc'")
+            }
+        }
+
         @Volatile
         private var instance: AgentDatabase? = null
 
@@ -255,6 +263,7 @@ abstract class AgentDatabase : RoomDatabase() {
                     MIGRATION_8_9,
                     MIGRATION_9_10,
                     MIGRATION_10_11,
+                    MIGRATION_11_12,
                 )
                 .build()
         }
