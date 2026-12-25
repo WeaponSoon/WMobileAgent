@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -115,6 +116,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     val defaultModelId by viewModel.defaultModelId.collectAsStateWithLifecycle()
     val fontScalePreference by viewModel.fontScalePreference.collectAsStateWithLifecycle()
     val maxToolSteps by viewModel.maxToolSteps.collectAsStateWithLifecycle()
+    val h5WebServerLanEnabled by viewModel.h5WebServerLanEnabled.collectAsStateWithLifecycle()
     val providerQuotas by viewModel.providerQuotas.collectAsStateWithLifecycle()
     val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
     val gitCredentials by viewModel.gitCredentials.collectAsStateWithLifecycle()
@@ -282,6 +284,12 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     WebFetchCard(
                         state = webFetchConfig,
                         onClick = { showWebFetchSettings = true },
+                    )
+                }
+                item {
+                    H5WebServerLanCard(
+                        enabled = h5WebServerLanEnabled,
+                        onChange = { viewModel.setH5WebServerLanEnabled(it) },
                     )
                 }
                 item {
@@ -1015,6 +1023,55 @@ private fun WebFetchCard(
                     color = statusColor,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun H5WebServerLanCard(
+    enabled: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Language,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "H5 目录网站服务",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = if (enabled) "监听局域网地址（0.0.0.0）" else "仅本机访问（127.0.0.1）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "目录作为网站打开时启动常驻后台服务，可按 Home 后台后用其他浏览器访问；" +
+                        "退出 H5 调试页面自动停止。开启后同局域网设备可通过 http://<本机IP>:<端口>/ 访问，" +
+                        "仅建议在可信网络使用。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onChange,
+            )
         }
     }
 }

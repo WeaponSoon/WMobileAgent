@@ -260,6 +260,23 @@ internal fun H5BrowserScreen(
                                             enabled = false,
                                             onClick = {},
                                         )
+                                        if (state.serverLanEnabled) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = if (state.serverLanUrls.isEmpty()) {
+                                                            "局域网监听：已开启（未获取到地址）"
+                                                        } else {
+                                                            "局域网：${state.serverLanUrls.joinToString(", ") { it.removePrefix("http://") }}"
+                                                        },
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                },
+                                                enabled = false,
+                                                onClick = {},
+                                            )
+                                        }
                                     }
                                     if (state.canToggleRemoteDebugging) {
                                         HorizontalDivider()

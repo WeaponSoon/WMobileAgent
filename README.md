@@ -36,7 +36,7 @@ WMobileAgent 是一款面向 Android 的本地 AI Agent 应用：在手机上管
   - **预览模式**：Markdown 富文本渲染（标题、列表、表格、代码块、链接），常见代码语法高亮与行号，纯文本预览；超大文件安全截断并提示
 - 手动本地 Git 操作页面：初始化、状态、添加、日志、差异、分支、提交
 - 内置 Git 凭据管理页面，支持查看、删除、清空凭据及按站点控制是否允许 AI 自动使用
-- H5 调试浏览器：内置仅监听 `127.0.0.1` 的本地静态服务，可打开本地 HTML 文件/目录，支持 OSR 渲染预览与调试构建的远程 DevTools
+- H5 调试浏览器：目录作为网站打开时启动常驻前台服务，可按 Home 后台并用其他浏览器访问，退出 H5 调试页面后自动关闭后台服务；本地静态服务默认仅监听 `127.0.0.1`，可在设置中开启监听局域网地址；支持打开本地 HTML 文件/目录、OSR 渲染预览与调试构建的远程 DevTools
 
 ### 语音朗读（TTS）
 
@@ -56,7 +56,7 @@ WMobileAgent 是一款面向 Android 的本地 AI Agent 应用：在手机上管
 
 - **客户端**：Kotlin + Jetpack Compose（Material 3），单 Activity + ViewModel + StateFlow 架构；Room 存储会话与消息，Kotlin Coroutines 处理并发与流式状态；OkHttp + SSE + kotlinx.serialization 实现模型流式请求与工具调用；安全存储基于 Android Keystore / security-crypto。
 - **原生运行时**：Python 3.14、Git 2.56、FFmpeg/FFprobe 9.1 基于 Termux arm64 包构建，以 `lib*.so` 形式放入 `jniLibs`，运行时释放到只读 `nativeLibraryDir`；配套原生 C 启动器管理进程组与超时清理。应用升级导致安装目录哈希变化时，会自动重建 `files/native-runtime` 下的原生扩展符号链接。
-- **浏览器与网页**：Cefrium（内置 Chromium）同时用于 `web_fetch` 的无头 OSR 渲染/截图和 H5 调试的 Surface 浏览器；本地静态服务只绑定回环地址。
+- **浏览器与网页**：Cefrium（内置 Chromium）同时用于 `web_fetch` 的无头 OSR 渲染/截图和 H5 调试的 Surface 浏览器；本地静态服务默认只绑定回环地址，可在设置中显式开启局域网监听。
 - **Markdown / 代码预览**：Markdown 基于 `compose-richtext commonmark` 与自研表格组件；代码高亮为纯 Kotlin 实现的轻量词法扫描器，不引入额外第三方高亮库。
 - **语音**：集成 `sherpa-onnx` AAR，本地 VITS 模型分句/分块合成，单线程有界预取并通过 `AudioTrack` 流式播放，句子级高亮区间回传至文本视图。
 - **远程控制与端到端加密**：`tools/remote-relay/` 使用 Python 标准库提供 HTTP 长轮询转发；桌面端与 Android/Web 客户端采用 HKDF-SHA256 派生上下行独立密钥 + AES-256-GCM 加密信封、AAD 绑定设备/方向/序号、防重放与自动分片，中继只转发密文；Android 端支持扫描电脑端配对二维码。

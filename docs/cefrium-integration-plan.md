@@ -162,9 +162,10 @@ class CefriumWebRenderEngine(
    - 适用于简单单文件 HTML
    - `CefriumBrowser.loadUrl` 支持 `file://`
 2. **推荐：内置本地静态 HTTP 服务**
-   - App 内启动仅监听 `127.0.0.1:<随机端口>` 的静态服务器
+   - App 内启动默认监听 `127.0.0.1:<随机端口>` 的静态服务器；可在设置中开启局域网监听（`0.0.0.0:<随机端口>`）
    - 以所选目录/工作区为 web root，通过 `WorkspaceFs`/`FileBrowserRepository` 读取内容，兼容私有外部存储与 SAF 工作区
    - 打开 `http://127.0.0.1:<port>/index.html`
+   - 目录作为网站打开时启动常驻前台服务，按 Home 后台后仍可用其他浏览器访问，退出 H5 调试页面自动关闭服务
    - 解决 `file://` 下 ES Module、`fetch()`、WebGL 纹理、Web Worker、localStorage 等 origin/CORS 限制
    - 支持 MIME 类型、Range 请求、路径穿越防护、退出停止服务
 3. **电脑端开发服务器**
@@ -223,11 +224,11 @@ class CefriumWebRenderEngine(
 
 - 允许用户主动打开 `file://`、本地 `http://127.0.0.1` 地址
 - 本地静态服务器必须：
-  - 仅绑定 `127.0.0.1`
+  - 默认仅绑定 `127.0.0.1`；仅当用户在设置中显式开启“H5 目录网站服务 → 监听局域网地址”时才绑定 `0.0.0.0`
   - 限制在选定工作区/web root 内
   - 阻止路径穿越
 - 远程调试仅 Debug 构建启用
-- 不允许本地服务器监听局域网/公网
+- 默认不允许本地服务器监听局域网/公网；局域网监听需用户显式开启，并在设置界面提示仅建议在可信网络使用
 
 ---
 
@@ -398,7 +399,8 @@ class CefriumWebRenderEngine(
   - 工具栏：后退/前进/刷新/地址栏/转到/本地 HTML 或目录选择/更多菜单/远程调试开关（仅 Debug 可见）
   - 从文件管理点击 HTML 文件直接打开调试浏览器；文件菜单保留“文本编辑”和“用调试浏览器打开”
   - 支持工作区卡片“作为 Web 根目录调试”、文件浏览器“在调试浏览器打开当前目录”
-  - 新增 `LocalWebServer`：仅监听 `127.0.0.1` 随机端口，兼容私有目录、普通工作区、SAF 工作区与单选文件；支持目录 `index.html`/目录列表、MIME、Range、HEAD、路径穿越防护；私有根目录隐藏 `global`
+  - 新增 `LocalWebServer`：默认仅监听 `127.0.0.1` 随机端口，设置中可开启局域网监听，兼容私有目录、普通工作区、SAF 工作区与单选文件；支持目录 `index.html`/目录列表、MIME、Range、HEAD、路径穿越防护；私有根目录隐藏 `global`
+  - 目录作为网站打开时通过 `WebsiteServerService` 启动前台常驻服务并显示访问地址通知（本机/局域网），按 Home 后台后静态服务继续可用；退出 H5 调试页面时关闭静态服务并停止前台服务；单 HTML 文件不启动常驻服务
   - 支持 ES Module、纹理、模型、音频、WebGL2、触摸、音频播放、HTML5 全屏
   - Debug 构建开启 `Cefrium.setRemoteDebuggingEnabled(true)`，Release 不开启；可在调试浏览器菜单中切换 Debug 远程调试
   - 远程调试 socket：`<package>_devtools_remote`（示例：`adb forward tcp:9222 localabstract:com.wmobile.agent_devtools_remote`）

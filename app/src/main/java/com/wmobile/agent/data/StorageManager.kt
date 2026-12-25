@@ -44,6 +44,10 @@ class StorageManager(context: Context) {
     val fontScalePreference: StateFlow<FontScalePreference> = _fontScalePreference.asStateFlow()
     private val _maxToolSteps = MutableStateFlow(readMaxToolSteps())
     val maxToolSteps: StateFlow<Int> = _maxToolSteps.asStateFlow()
+    private val _h5WebServerLanEnabled = MutableStateFlow(
+        settingsPrefs.getBoolean(KEY_H5_WEB_SERVER_LAN_ENABLED, false),
+    )
+    val h5WebServerLanEnabled: StateFlow<Boolean> = _h5WebServerLanEnabled.asStateFlow()
 
     private fun readMaxToolSteps(): Int = try {
         ToolStepLimit.clamp(settingsPrefs.getInt(KEY_MAX_TOOL_STEPS, ToolStepLimit.DEFAULT))
@@ -204,6 +208,11 @@ class StorageManager(context: Context) {
         }
         settingsPrefs.edit().putInt(KEY_MAX_TOOL_STEPS, steps).apply()
         _maxToolSteps.value = steps
+    }
+
+    fun saveH5WebServerLanEnabled(enabled: Boolean) {
+        settingsPrefs.edit().putBoolean(KEY_H5_WEB_SERVER_LAN_ENABLED, enabled).apply()
+        _h5WebServerLanEnabled.value = enabled
     }
 
     fun saveDefaultModelId(modelId: String) {
@@ -580,12 +589,18 @@ class StorageManager(context: Context) {
         return cleaned.take(120)
     }
 
-    private companion object {
-        const val MAX_TEXT_BYTES = 1024 * 1024
-        const val PREFS_NAME = "agent_prefs"
-        const val KEY_DEFAULT_MODEL_ID = "default_model_id"
-        const val KEY_FONT_SCALE = "font_scale"
-        const val KEY_MAX_TOOL_STEPS = "max_tool_steps"
+    companion object {
+        private const val MAX_TEXT_BYTES = 1024 * 1024
+        private const val PREFS_NAME = "agent_prefs"
+        private const val KEY_DEFAULT_MODEL_ID = "default_model_id"
+        private const val KEY_FONT_SCALE = "font_scale"
+        private const val KEY_MAX_TOOL_STEPS = "max_tool_steps"
+        private const val KEY_H5_WEB_SERVER_LAN_ENABLED = "h5_web_server_lan_enabled"
+
+        fun isH5WebServerLanEnabled(context: Context): Boolean =
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_H5_WEB_SERVER_LAN_ENABLED, false)
     }
 }
 

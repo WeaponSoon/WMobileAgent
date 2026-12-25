@@ -138,6 +138,11 @@
             android:name=".AgentExecutionService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".WebsiteServerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="true" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

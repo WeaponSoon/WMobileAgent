@@ -11,13 +11,16 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -136,11 +139,13 @@ class SingleDocumentWebRoot(
 }
 
 /**
- * 仅监听 127.0.0.1 的只读本地静态 HTTP 服务，用于 H5 调试浏览器的本地资源加载。
+ * 本地只读静态 HTTP 服务，用于 H5 调试浏览器的本地资源加载。
+ * 默认仅监听 127.0.0.1；开启 listenOnLan 时监听 0.0.0.0，允许同局域网设备访问。
  * 支持 GET/HEAD、Range、目录 index.html 与目录列表，阻止路径穿越。
  */
 class LocalWebServer(
     private val root: LocalWebRoot,
+    private val listenOnLan: Boolean = false,
 ) : Closeable {
     private var serverSocket: ServerSocket? = null
     private var executor: ExecutorService? = null
@@ -154,15 +159,39 @@ class LocalWebServer(
     var port: Int = 0
         private set
 
+    val isLanEnabled: Boolean
+        get() = listenOnLan
+
     val baseUrl: String
         get() = "http://127.0.0.1:$port"
+
+    /** 当前可用的局域网访问根地址（仅 listenOnLan=true 且存在非回环 IPv4 地址时返回）。 */
+    fun lanBaseUrls(): List<String> {
+        if (!listenOnLan || port <= 0) return emptyList()
+        val addresses = try {
+            Collections.list(NetworkInterface.getNetworkInterfaces())
+                .asSequence()
+                .filter { iface -> runCatching { iface.isUp && !iface.isLoopback }.getOrDefault(false) }
+                .flatMap { iface -> Collections.list(iface.inetAddresses).asSequence() }
+                .filterIsInstance<Inet4Address>()
+                .filter { address ->
+                    !address.isLoopbackAddress && !address.isAnyLocalAddress && address.isSiteLocalAddress
+                }
+                .mapNotNull { it.hostAddress }
+                .toCollection(LinkedHashSet())
+        } catch (_: Exception) {
+            emptySet()
+        }
+        return addresses.map { "http://$it:$port" }
+    }
 
     fun start(): LocalWebServer {
         if (running) return this
         val socket = ServerSocket()
         try {
             socket.reuseAddress = true
-            socket.bind(InetSocketAddress(InetAddress.getByName(LOOPBACK), 0))
+            val bindAddress = if (listenOnLan) LAN_WILDCARD else LOOPBACK
+            socket.bind(InetSocketAddress(InetAddress.getByName(bindAddress), 0))
         } catch (e: IOException) {
             runCatching { socket.close() }
             throw e
@@ -550,6 +579,7 @@ class LocalWebServer(
 
     companion object {
         private const val LOOPBACK = "127.0.0.1"
+        private const val LAN_WILDCARD = "0.0.0.0"
         private const val MAX_CLIENT_THREADS = 12
         private const val CLIENT_SO_TIMEOUT_MS = 15_000
         private const val MAX_REQUEST_LINE_BYTES = 8 * 1024

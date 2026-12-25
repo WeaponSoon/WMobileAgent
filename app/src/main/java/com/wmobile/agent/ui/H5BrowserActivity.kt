@@ -29,6 +29,8 @@ import com.cefrium.CefriumPermissionRequest
 import com.cefrium.CefriumProfile
 import com.cefrium.CefriumRendererTerminationStatus
 import com.cefrium.CefriumSslError
+import com.wmobile.agent.WebsiteServerService
+import com.wmobile.agent.data.StorageManager
 import com.wmobile.agent.domain.EndpointSecurityPolicy
 import com.wmobile.agent.tools.WorkspaceFs
 import com.wmobile.agent.web.LocalWebRoot
@@ -50,6 +52,8 @@ data class H5BrowserUiState(
     val pageError: String? = null,
     val initialError: String? = null,
     val serverBaseUrl: String? = null,
+    val serverLanUrls: List<String> = emptyList(),
+    val serverLanEnabled: Boolean = false,
     val canToggleRemoteDebugging: Boolean = false,
     val remoteDebuggingEnabled: Boolean = false,
 )
@@ -57,6 +61,7 @@ data class H5BrowserUiState(
 class H5BrowserActivity : ComponentActivity() {
     private var browser: CefriumBrowser? = null
     private var webServer: LocalWebServer? = null
+    private var persistentDirectoryServer = false
     private val uiState = mutableStateOf(H5BrowserUiState())
     private val debuggable: Boolean by lazy {
         (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -70,6 +75,8 @@ class H5BrowserActivity : ComponentActivity() {
             uiState.value = H5BrowserUiState(
                 initialError = initial.error,
                 serverBaseUrl = webServer?.baseUrl,
+                serverLanUrls = webServer?.lanBaseUrls().orEmpty(),
+                serverLanEnabled = webServer?.isLanEnabled == true,
                 canToggleRemoteDebugging = debuggable,
                 remoteDebuggingEnabled = false,
             )
@@ -97,6 +104,8 @@ class H5BrowserActivity : ComponentActivity() {
         uiState.value = H5BrowserUiState(
             address = initialUrl,
             serverBaseUrl = webServer?.baseUrl,
+            serverLanUrls = webServer?.lanBaseUrls().orEmpty(),
+            serverLanEnabled = webServer?.isLanEnabled == true,
             canToggleRemoteDebugging = debuggable,
             remoteDebuggingEnabled = remoteDebuggingEnabled,
         )
@@ -391,9 +400,11 @@ class H5BrowserActivity : ComponentActivity() {
                     return InitialTarget(error = "无法访问本地 Web 根目录：${t.message ?: "未知错误"}")
                 }
                 val root = WorkspaceFsWebRoot(fs, prefix = "", hiddenTopLevelNames = hidden)
+                val entryPath = intent.getStringExtra(EXTRA_ENTRY_PATH)
                 startServerAndBuildUrl(
                     root = root,
-                    entryPath = intent.getStringExtra(EXTRA_ENTRY_PATH),
+                    entryPath = entryPath,
+                    persistent = entryPath.isNullOrBlank(),
                 )
             }
 
@@ -407,9 +418,11 @@ class H5BrowserActivity : ComponentActivity() {
                     return InitialTarget(error = "无法访问 SAF 工作区：${t.message ?: "未知错误"}")
                 }
                 val root = WorkspaceFsWebRoot(fs, prefix = prefix)
+                val entryPath = intent.getStringExtra(EXTRA_ENTRY_PATH)
                 startServerAndBuildUrl(
                     root = root,
-                    entryPath = intent.getStringExtra(EXTRA_ENTRY_PATH),
+                    entryPath = entryPath,
+                    persistent = entryPath.isNullOrBlank(),
                 )
             }
 
@@ -419,39 +432,68 @@ class H5BrowserActivity : ComponentActivity() {
                 val uri = Uri.parse(uriString)
                 takeReadPermission(uri)
                 val root = SingleDocumentWebRoot(contentResolver, uri)
-                startServerAndBuildUrl(root = root, entryPath = "index.html")
+                startServerAndBuildUrl(root = root, entryPath = "index.html", persistent = false)
             }
 
             else -> InitialTarget(error = "未知的打开方式：$mode")
         }
     }
 
-    private fun startServerAndBuildUrl(root: LocalWebRoot, entryPath: String?): InitialTarget {
+    private fun startServerAndBuildUrl(
+        root: LocalWebRoot,
+        entryPath: String?,
+        persistent: Boolean,
+    ): InitialTarget {
         val server = try {
-            LocalWebServer(root).start()
+            LocalWebServer(
+                root = root,
+                listenOnLan = StorageManager.isH5WebServerLanEnabled(this),
+            ).start()
         } catch (t: Throwable) {
             return InitialTarget(error = "无法启动本地静态服务：${t.message ?: t.javaClass.simpleName}")
         }
         webServer = server
+        persistentDirectoryServer = persistent
         val suffix = entryPath?.trim('/')?.takeIf { it.isNotEmpty() }?.let { "/" + encodePathSegments(it) } ?: "/"
-        return InitialTarget(url = server.baseUrl + suffix)
+        val localUrl = server.baseUrl + suffix
+        if (persistent) {
+            val lanUrls = server.lanBaseUrls().map { it + suffix }
+            WebsiteServerService.startOrUpdate(this, localUrl, lanUrls)
+        }
+        return InitialTarget(url = localUrl)
     }
 
-    private fun replaceServerAndLoad(root: LocalWebRoot, entryPath: String) {
+    private fun replaceServerAndLoad(
+        root: LocalWebRoot,
+        entryPath: String,
+        persistent: Boolean,
+    ) {
         val server = try {
-            LocalWebServer(root).start()
+            LocalWebServer(
+                root = root,
+                listenOnLan = StorageManager.isH5WebServerLanEnabled(this),
+            ).start()
         } catch (t: Throwable) {
             runOnUiThread { toast("无法启动本地静态服务：${t.message ?: t.javaClass.simpleName}") }
             return
         }
         val old = webServer
         webServer = server
+        persistentDirectoryServer = persistent
         runCatching { old?.close() }
         val suffix = entryPath.trim('/').takeIf { it.isNotEmpty() }?.let { "/" + encodePathSegments(it) } ?: "/"
         val url = server.baseUrl + suffix
+        val lanUrls = server.lanBaseUrls()
+        if (persistent) {
+            WebsiteServerService.startOrUpdate(this, url, lanUrls.map { it + suffix })
+        } else {
+            WebsiteServerService.stop(this)
+        }
         updateStateOnMain { state ->
             state.copy(
                 serverBaseUrl = server.baseUrl,
+                serverLanUrls = lanUrls,
+                serverLanEnabled = server.isLanEnabled,
                 address = url,
                 pageError = null,
             )
@@ -464,7 +506,7 @@ class H5BrowserActivity : ComponentActivity() {
 
     internal fun openPickedDocument(uri: Uri) {
         takeReadPermission(uri)
-        replaceServerAndLoad(SingleDocumentWebRoot(contentResolver, uri), "index.html")
+        replaceServerAndLoad(SingleDocumentWebRoot(contentResolver, uri), "index.html", persistent = false)
     }
 
     internal fun openPickedTree(uri: Uri) {
@@ -475,7 +517,7 @@ class H5BrowserActivity : ComponentActivity() {
             toast("无法访问所选目录：${t.message ?: "未知错误"}")
             return
         }
-        replaceServerAndLoad(WorkspaceFsWebRoot(fs), "/")
+        replaceServerAndLoad(WorkspaceFsWebRoot(fs), "/", persistent = true)
     }
 
     private fun takeReadPermission(uri: Uri) {
@@ -639,6 +681,10 @@ class H5BrowserActivity : ComponentActivity() {
         val server = webServer
         webServer = null
         runCatching { server?.close() }
+        if (persistentDirectoryServer) {
+            persistentDirectoryServer = false
+            WebsiteServerService.stop(this)
+        }
         super.onDestroy()
     }
 

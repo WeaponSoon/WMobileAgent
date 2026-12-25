@@ -1,10 +1,34 @@
 package com.wmobile.agent.web
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalWebServerParsingTest {
+    @Test
+    fun bindsLoopbackByDefaultAndAcceptsLanMode() {
+        val loopback = LocalWebServer(LocalWebRoot { null }).start()
+        try {
+            assertTrue(loopback.port > 0)
+            assertTrue(loopback.baseUrl.startsWith("http://127.0.0.1:"))
+            assertFalse(loopback.isLanEnabled)
+            assertTrue(loopback.lanBaseUrls().isEmpty())
+        } finally {
+            loopback.close()
+        }
+
+        val lan = LocalWebServer(LocalWebRoot { null }, listenOnLan = true).start()
+        try {
+            assertTrue(lan.port > 0)
+            assertTrue(lan.baseUrl.startsWith("http://127.0.0.1:"))
+            assertTrue(lan.isLanEnabled)
+            assertTrue(lan.lanBaseUrls().all { it.startsWith("http://") && it.endsWith(":${lan.port}") })
+        } finally {
+            lan.close()
+        }
+    }
+
     private fun okPath(target: String): ParsedRequestPath {
         val result = parseRequestPath(target)
         assertTrue("expected Ok for $target, got $result", result is PathParseResult.Ok)

@@ -350,6 +350,7 @@ class AgentViewModel(
     val defaultModelId: StateFlow<String?> = storageManager.defaultModelId
     val fontScalePreference: StateFlow<FontScalePreference> = storageManager.fontScalePreference
     val maxToolSteps: StateFlow<Int> = storageManager.maxToolSteps
+    val h5WebServerLanEnabled: StateFlow<Boolean> = storageManager.h5WebServerLanEnabled
 
     val activeSessionIds: StateFlow<Set<String>> = sessionManager.activeSessionIds
     val titleGenerationSessionIds: StateFlow<Set<String>> = sessionManager.titleGenerationSessionIds
@@ -2444,6 +2445,11 @@ class AgentViewModel(
 
     fun setFontScalePreference(preference: FontScalePreference) {
         storageManager.saveFontScalePreference(preference)
+    }
+
+    fun setH5WebServerLanEnabled(enabled: Boolean) {
+        storageManager.saveH5WebServerLanEnabled(enabled)
+        toast(if (enabled) "已开启局域网监听：同局域网设备可访问 H5 目录网站" else "已关闭局域网监听：仅本机可访问 H5 目录网站")
     }
 
     fun setMaxToolSteps(steps: Int) {
