@@ -23,6 +23,7 @@ import pathlib
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -335,6 +336,36 @@ class LocalProxyTests(TimeoutMixin, unittest.TestCase):
         self.assertEqual(pure.decrypt(nonce2, sealed, aad), big)
         with self.assertRaises(ValueError):
             pure.decrypt(nonce2, sealed, aad + b"x")
+
+    def test_client_connection_reset_is_handled_quietly(self) -> None:
+        cfg = proxy.ProxyConfig(
+            config_path=pathlib.Path(tempfile.gettempdir()) / "unused-proxy-config.json",
+            relay_url="http://127.0.0.1:1",
+            client_token="x",
+            e2e_key=E2E_KEY,
+            device_id="pc",
+            local_api_key="sk-test",
+            local_host="127.0.0.1",
+            local_port=0,
+        )
+        server = proxy.ProxyHTTPServer(("127.0.0.1", 0), cfg, None)
+        port = int(server.server_address[1])
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf):
+            for _ in range(3):
+                sock = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+                # Force a TCP RST, reproducing Windows WinError 10054 / macOS reset.
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                sock.close()
+            time.sleep(0.25)
+            status, _, raw = http_json(port, "GET", "/health", timeout=3)
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(raw)["ok"])
+        self.assertNotIn("Traceback", stderr_buf.getvalue())
+        self.assertNotIn("ConnectionResetError", stderr_buf.getvalue())
 
     def test_onboarding_and_config_persistence(self) -> None:
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="wmobile-proxy-test-"))

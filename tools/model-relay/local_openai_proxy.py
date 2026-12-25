@@ -1447,6 +1447,18 @@ def _openai_error_body(message: str, error_type: str = "proxy_error", code: Any 
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def _is_client_disconnect_error(exc: BaseException) -> bool:
+    if isinstance(exc, (ConnectionError, TimeoutError)):
+        return True
+    if isinstance(exc, OSError):
+        winerror = getattr(exc, "winerror", None)
+        if winerror in (10053, 10054, 10058, 10060):
+            return True
+        if getattr(exc, "errno", None) in (32, 54, 60, 104):
+            return True
+    return False
+
+
 class ProxyHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -1455,11 +1467,20 @@ class ProxyHTTPServer(ThreadingHTTPServer):
         self,
         server_address: Tuple[str, int],
         config: ProxyConfig,
-        relay: RelayConnection,
+        relay: Optional[RelayConnection],
     ) -> None:
         self.config = config
         self.relay = relay
         super().__init__(server_address, ProxyHandler)
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        exc = sys.exc_info()[1]
+        if exc is not None and _is_client_disconnect_error(exc):
+            # Harnesses frequently open a TCP probe connection and reset it
+            # before sending a request line.  On Windows this surfaces as
+            # ConnectionResetError [WinError 10054]; ignore it quietly.
+            return
+        super().handle_error(request, client_address)
 
 
 class ProxyHandler(BaseHTTPRequestHandler):
@@ -1478,6 +1499,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         # Keep stdout/stderr clean; never log request bodies or credentials.
         return
+
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except Exception as exc:
+            if _is_client_disconnect_error(exc):
+                self.close_connection = True
+                return
+            raise
 
     def _send_json_bytes(self, status: int, body: bytes, *, close: bool = False) -> None:
         try:
