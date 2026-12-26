@@ -118,3 +118,15 @@ data class ModelEntity(
     val supportsAudio: Boolean,
     val supportsVideo: Boolean,
 )
+
+@Entity(tableName = "subagent_presets")
+data class SubagentPresetEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val description: String,
+    val modelId: String? = null,
+    val reasoningLevel: String? = null,
+    val systemPrompt: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)

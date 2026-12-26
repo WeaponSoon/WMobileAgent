@@ -17,8 +17,9 @@ import java.io.File
         ModelEntity::class,
         WebSearchConfigEntity::class,
         WebFetchConfigEntity::class,
+        SubagentPresetEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 abstract class AgentDatabase : RoomDatabase() {
@@ -29,6 +30,7 @@ abstract class AgentDatabase : RoomDatabase() {
     abstract fun modelDao(): ModelDao
     abstract fun webSearchConfigDao(): WebSearchConfigDao
     abstract fun webFetchConfigDao(): WebFetchConfigDao
+    abstract fun subagentPresetDao(): SubagentPresetDao
 
     companion object {
         private const val DATABASE_NAME = "agent.db"
@@ -234,6 +236,36 @@ abstract class AgentDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `subagent_presets` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `modelId` TEXT,
+                        `reasoningLevel` TEXT,
+                        `systemPrompt` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                val now = System.currentTimeMillis()
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `subagent_presets` (
+                        `id`, `name`, `description`, `modelId`, `reasoningLevel`,
+                        `systemPrompt`, `createdAt`, `updatedAt`
+                    )
+                    VALUES ('default', 'Default', '', NULL, NULL, '', $now, $now)
+                    """.trimIndent(),
+                )
+            }
+        }
+
         @Volatile
         private var instance: AgentDatabase? = null
 
@@ -264,6 +296,7 @@ abstract class AgentDatabase : RoomDatabase() {
                     MIGRATION_9_10,
                     MIGRATION_10_11,
                     MIGRATION_11_12,
+                    MIGRATION_12_13,
                 )
                 .build()
         }

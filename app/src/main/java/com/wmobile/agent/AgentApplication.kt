@@ -18,7 +18,10 @@ import com.wmobile.agent.command.GitAuthManager
 import com.wmobile.agent.command.GitCommandService
 import com.wmobile.agent.network.CefriumWebRenderEngine
 import com.wmobile.agent.runtime.DefaultSessionManager
+import com.wmobile.agent.runtime.DefaultSubagentManager
 import com.wmobile.agent.tools.DefaultToolExecutor
+import com.wmobile.agent.tools.defaultAgentTools
+import com.wmobile.agent.tools.subagentTools
 import com.wmobile.agent.tts.TtsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +55,35 @@ class AgentApplication : Application() {
         val gitCredentialStore = GitCredentialStore(this)
         val gitAuthManager = GitAuthManager(this, gitCredentialStore)
         val gitCommandService = GitCommandService(this, commandTaskManager, gitAuthManager)
+        val baseTools = defaultAgentTools(
+            this,
+            commandTaskManager,
+            gitAuthManager,
+            searchConfigStore,
+            webSearchService,
+            renderEngine,
+            fetchConfigStore,
+            webFetchService,
+        )
+        val subagentToolExecutor = DefaultToolExecutor(
+            this,
+            commandTaskManager,
+            gitAuthManager,
+            searchConfigStore,
+            webSearchService,
+            renderEngine,
+            fetchConfigStore,
+            webFetchService,
+            tools = baseTools,
+        )
+        val subagentManager = DefaultSubagentManager(
+            repository = repository,
+            gateway = gateway,
+            toolExecutor = subagentToolExecutor,
+            scope = applicationScope,
+            maxToolSteps = storageManager.maxToolSteps,
+            appContext = this,
+        )
         val toolExecutor = DefaultToolExecutor(
             this,
             commandTaskManager,
@@ -61,6 +93,7 @@ class AgentApplication : Application() {
             renderEngine,
             fetchConfigStore,
             webFetchService,
+            tools = baseTools + subagentTools(subagentManager),
         )
         val sessionManager = DefaultSessionManager(
             repository,
@@ -92,6 +125,7 @@ class AgentApplication : Application() {
             applicationScope,
             textReadingProgressStore,
             ttsManager,
+            subagentManager,
         )
         applicationScope.launch { repository.ensureDefaults() }
         applicationScope.launch(Dispatchers.Main.immediate) {
@@ -100,8 +134,9 @@ class AgentApplication : Application() {
                 sessionManager.titleGenerationSessionIds,
                 commandTaskManager.runningTaskCount,
                 gitAuthManager.pendingRequests,
-            ) { activeSessions, titleSessions, backgroundTasks, pendingAuth ->
-                ((activeSessions + titleSessions).size + backgroundTasks) to pendingAuth.size
+                subagentManager.runningCount,
+            ) { activeSessions, titleSessions, backgroundTasks, pendingAuth, runningSubagents ->
+                ((activeSessions + titleSessions).size + backgroundTasks + runningSubagents) to pendingAuth.size
             }
                 .distinctUntilChanged()
                 .collect { (taskCount, waitingAuthCount) ->

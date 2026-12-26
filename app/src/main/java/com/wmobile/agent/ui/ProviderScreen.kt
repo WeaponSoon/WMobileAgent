@@ -117,6 +117,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     val fontScalePreference by viewModel.fontScalePreference.collectAsStateWithLifecycle()
     val maxToolSteps by viewModel.maxToolSteps.collectAsStateWithLifecycle()
     val h5WebServerLanEnabled by viewModel.h5WebServerLanEnabled.collectAsStateWithLifecycle()
+    val subagentPresets by viewModel.subagentPresets.collectAsStateWithLifecycle()
     val providerQuotas by viewModel.providerQuotas.collectAsStateWithLifecycle()
     val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
     val gitCredentials by viewModel.gitCredentials.collectAsStateWithLifecycle()
@@ -137,6 +138,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
     var showBackgroundTasks by rememberSaveable { mutableStateOf(false) }
     var showGitCredentials by rememberSaveable { mutableStateOf(false) }
     var showTtsSettings by rememberSaveable { mutableStateOf(false) }
+    var showSubagentPresets by rememberSaveable { mutableStateOf(false) }
     var showDefaultModelDialog by rememberSaveable { mutableStateOf(false) }
     var showFontScaleDialog by rememberSaveable { mutableStateOf(false) }
     var showMaxToolStepsDialog by rememberSaveable { mutableStateOf(false) }
@@ -148,7 +150,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
 
     BackHandler(
         enabled = editingProvider != null || showWebSearchSettings || showWebFetchSettings ||
-            showBackgroundTasks || showGitCredentials || showTtsSettings,
+            showBackgroundTasks || showGitCredentials || showTtsSettings || showSubagentPresets,
     ) {
         when {
             editingProvider != null -> {
@@ -160,6 +162,7 @@ fun ProviderScreen(viewModel: AgentViewModel) {
             showBackgroundTasks -> showBackgroundTasks = false
             showGitCredentials -> showGitCredentials = false
             showTtsSettings -> showTtsSettings = false
+            showSubagentPresets -> showSubagentPresets = false
         }
     }
 
@@ -208,6 +211,11 @@ fun ProviderScreen(viewModel: AgentViewModel) {
             viewModel = viewModel,
             onBack = { showTtsSettings = false },
         )
+    } else if (showSubagentPresets) {
+        SubagentPresetsScreen(
+            viewModel = viewModel,
+            onBack = { showSubagentPresets = false },
+        )
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
@@ -251,6 +259,12 @@ fun ProviderScreen(viewModel: AgentViewModel) {
                     MaxToolStepsCard(
                         maxToolSteps = maxToolSteps,
                         onClick = { showMaxToolStepsDialog = true },
+                    )
+                }
+                item {
+                    SubagentPresetsCard(
+                        presets = subagentPresets,
+                        onClick = { showSubagentPresets = true },
                     )
                 }
                 item {

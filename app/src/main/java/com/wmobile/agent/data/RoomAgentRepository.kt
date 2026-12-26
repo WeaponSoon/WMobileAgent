@@ -13,6 +13,8 @@ import com.wmobile.agent.domain.ModelConfig
 import com.wmobile.agent.domain.ProviderConfig
 import com.wmobile.agent.domain.ProviderTemplates
 import com.wmobile.agent.domain.Session
+import com.wmobile.agent.domain.SubagentPreset
+import com.wmobile.agent.domain.SubagentPresetRules
 import com.wmobile.agent.domain.TokenUsage
 import com.wmobile.agent.domain.ToolCall
 import com.wmobile.agent.domain.Workspace
@@ -33,6 +35,7 @@ class RoomAgentRepository(
     private val messageDao = database.messageDao()
     private val providerDao = database.providerDao()
     private val modelDao = database.modelDao()
+    private val subagentPresetDao = database.subagentPresetDao()
 
     override fun observeWorkspaces(): Flow<List<Workspace>> =
         workspaceDao.observeAll().map { rows -> rows.map { it.toDomain() } }
@@ -60,6 +63,7 @@ class RoomAgentRepository(
                 ),
             )
         }
+        subagentPresetDao.insertIgnore(SubagentPresetRules.defaultPreset().toEntity())
     }
 
     override suspend fun getWorkspace(id: String): Workspace? = workspaceDao.get(id)?.toDomain()
@@ -159,6 +163,32 @@ class RoomAgentRepository(
             sessionDao.upsert(saved.toEntity())
             saved
         }
+    }
+
+    override fun observeSubagentPresets(): Flow<List<SubagentPreset>> =
+        subagentPresetDao.observeAll().map { rows -> rows.map { it.toDomain() } }
+
+    override suspend fun getSubagentPresets(): List<SubagentPreset> =
+        subagentPresetDao.getAll().map { it.toDomain() }
+
+    override suspend fun getSubagentPreset(id: String): SubagentPreset? =
+        subagentPresetDao.get(id)?.toDomain()
+
+    override suspend fun getSubagentPresetByName(name: String): SubagentPreset? =
+        subagentPresetDao.getByName(name.trim())?.toDomain()
+
+    override suspend fun saveSubagentPreset(preset: SubagentPreset) {
+        val existing = subagentPresetDao.getAll().map { it.toDomain() }
+        val normalized = SubagentPresetRules.normalize(preset)
+        SubagentPresetRules.validate(normalized, existing)?.let { throw IllegalArgumentException(it) }
+        subagentPresetDao.upsert(normalized.toEntity())
+    }
+
+    override suspend fun deleteSubagentPreset(id: String) {
+        if (id == SubagentPresetRules.DEFAULT_ID) {
+            throw IllegalArgumentException("内置 Default 预设不可删除")
+        }
+        subagentPresetDao.delete(id)
     }
 
     private fun decryptApiKey(row: ProviderEntity): String {
@@ -295,6 +325,28 @@ class RoomAgentRepository(
         supportsImages = supportsImages,
         supportsAudio = supportsAudio,
         supportsVideo = supportsVideo,
+    )
+
+    private fun SubagentPreset.toEntity() = SubagentPresetEntity(
+        id = id,
+        name = name,
+        description = description,
+        modelId = modelId,
+        reasoningLevel = reasoningLevel,
+        systemPrompt = systemPrompt,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    )
+
+    private fun SubagentPresetEntity.toDomain() = SubagentPreset(
+        id = id,
+        name = name,
+        description = description,
+        modelId = modelId,
+        reasoningLevel = reasoningLevel,
+        systemPrompt = systemPrompt,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
     )
 
     private fun Message.toEntity() = MessageEntity(

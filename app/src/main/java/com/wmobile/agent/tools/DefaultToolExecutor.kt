@@ -9,6 +9,7 @@ import com.wmobile.agent.command.GitAuthManager
 import com.wmobile.agent.network.WebRenderEngine
 import com.wmobile.agent.network.WebFetchService
 import com.wmobile.agent.network.WebSearchService
+import com.wmobile.agent.runtime.SubagentManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -22,23 +23,31 @@ internal fun defaultAgentTools(
     renderEngine: WebRenderEngine,
     fetchConfigStore: WebFetchConfigStore,
     webFetchService: WebFetchService,
-): List<AgentTool> = listOf(
-    ReadTextTool(),
-    ReadImageTool(),
-    WriteTextTool(),
-    AppendTextTool(),
-    ReplaceTextTool(),
-    DeleteFileTool(),
-    ListFilesTool(),
-    PythonExecTool(context, commandTaskManager),
-    GitTool(context, commandTaskManager, gitAuthManager),
-    BackgroundTaskWaitTool(commandTaskManager),
-    BackgroundTaskOutputTool(commandTaskManager),
-    BackgroundTaskKillTool(commandTaskManager),
-    WebProviderStatusTool(fetchConfigStore, searchConfigStore),
-    WebSearchTool(searchConfigStore, webSearchService),
-    WebFetchTool(renderEngine, fetchConfigStore, webFetchService),
-)
+    subagentManager: SubagentManager? = null,
+): List<AgentTool> = buildList {
+    addAll(
+        listOf(
+            ReadTextTool(),
+            ReadImageTool(),
+            WriteTextTool(),
+            AppendTextTool(),
+            ReplaceTextTool(),
+            DeleteFileTool(),
+            ListFilesTool(),
+            PythonExecTool(context, commandTaskManager),
+            GitTool(context, commandTaskManager, gitAuthManager),
+            BackgroundTaskWaitTool(commandTaskManager),
+            BackgroundTaskOutputTool(commandTaskManager),
+            BackgroundTaskKillTool(commandTaskManager),
+            WebProviderStatusTool(fetchConfigStore, searchConfigStore),
+            WebSearchTool(searchConfigStore, webSearchService),
+            WebFetchTool(renderEngine, fetchConfigStore, webFetchService),
+        ),
+    )
+    if (subagentManager != null) {
+        addAll(subagentTools(subagentManager))
+    }
+}
 
 class DefaultToolExecutor(
     context: Context,
@@ -106,6 +115,7 @@ class DefaultToolExecutor(
             renderEngine: WebRenderEngine,
             fetchConfigStore: WebFetchConfigStore,
             webFetchService: WebFetchService,
+            subagentManager: SubagentManager? = null,
         ): List<AgentTool> = defaultAgentTools(
             context,
             commandTaskManager,
@@ -115,6 +125,7 @@ class DefaultToolExecutor(
             renderEngine,
             fetchConfigStore,
             webFetchService,
+            subagentManager,
         )
     }
 }

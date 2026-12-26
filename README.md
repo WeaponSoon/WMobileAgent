@@ -12,6 +12,7 @@ WMobileAgent 是一款面向 Android 的本地 AI Agent 应用：在手机上管
 - 模型供应商管理：支持 OpenAI 兼容与 Anthropic 协议，内置 DeepSeek、OpenCode Go、OpenCode Zen 模板，可自定义 Base URL、请求头、User-Agent 与模型参数，并查询供应商额度
 - 会话管理：自动生成标题、上下文压缩、按完整一轮对话分支、修改用户消息、多会话并行运行
 - 支持全局/工作区 `AGENTS.md` 规则、工具步骤上限、后台任务完成后自动续跑会话
+- Subagent：AI 可通过 `subagent` 工具启动独立子代理（独立上下文与基础工具）执行子任务；支持自定义预设（名称、描述、模型、思考档位、系统提示词，模型/思考档位留空继承父会话），内置不可删除的 `Default` 预设（配置可编辑）；支持等待超时后取消或转入后台继续运行，并可查看状态、等待完成或取消后台子代理
 - 可接收系统分享面板发来的文件，保存到工作区或添加到会话输入区
 - 远程控制：电脑端主动外连中继服务器，手机端 WMobileAgent 保留全部本地功能，并在会话页新增“远程电脑”入口，可扫描电脑端配对二维码（支持相机取景与相册图片）一键完成端到端加密配对，查看电脑会话、新建会话、发送消息与停止运行；同时提供浏览器 Web 控制端。上下行业务消息均使用 AES-256-GCM 端到端加密，中继只转发密文，全部模型与工具逻辑仍执行在电脑本地
 
@@ -25,6 +26,8 @@ WMobileAgent 是一款面向 Android 的本地 AI Agent 应用：在手机上管
 | `web_search` / `web_fetch` / `web_provider_status` | 接入 DeepSeek 网页搜索/获取 API；本地网页获取支持静态抓取、Chromium 渲染、截图及工作区内 `file://` HTML |
 | `read_image` | 读取工作区图片并作为附件交给模型查看 |
 | `background_task_wait` / `background_task_output` / `background_task_kill` | 等待、查看实时输出或终止后台任务及其子进程 |
+| `subagent` | 按 Subagent 预设名称启动独立子代理并等待结果（不传预设使用 `Default`）；支持 `timeoutMs` 与 `onTimeout=cancel/background`，超时取消或转后台继续运行 |
+| `subagent_status` / `subagent_wait` / `subagent_cancel` | 查看后台子代理状态与结果、等待后台子代理完成（等待超时不取消）或取消后台子代理 |
 
 ### 工作区与文件
 
@@ -48,7 +51,7 @@ WMobileAgent 是一款面向 Android 的本地 AI Agent 应用：在手机上管
 
 ### 其他
 
-- 浅色/深色主题、字体缩放、工具步骤上限
+- 浅色/深色主题、字体缩放、工具步骤上限、Subagent 预设管理（设置 → Subagent 预设）
 - 不依赖 Google 移动服务（GMS）/ Google Play 服务，带或不带 Google 框架的设备均可安装使用；二维码识别采用 ZXing 纯 Java 解码，不引入 MLKit / GMS 依赖
 - API Key 与 Git 凭据使用 Android Keystore 加密存储，界面不直接展示明文
 - 支持为供应商配置自定义端点，并对明文 HTTP 端点进行安全校验
@@ -59,6 +62,7 @@ WMobileAgent 是一款面向 Android 的本地 AI Agent 应用：在手机上管
 - **原生运行时**：Python 3.14、Git 2.56、FFmpeg/FFprobe 9.1 基于 Termux arm64 包构建，以 `lib*.so` 形式放入 `jniLibs`，运行时释放到只读 `nativeLibraryDir`；配套原生 C 启动器管理进程组与超时清理。应用升级导致安装目录哈希变化时，会自动重建 `files/native-runtime` 下的原生扩展符号链接。
 - **浏览器与网页**：Cefrium（内置 Chromium）同时用于 `web_fetch` 的无头 OSR 渲染/截图和 H5 调试的 Surface 浏览器；本地静态服务默认只绑定回环地址，可在设置中显式开启局域网监听。
 - **Markdown / 代码预览**：Markdown 基于 `compose-richtext commonmark` 与自研表格组件；代码高亮为纯 Kotlin 实现的轻量词法扫描器，不引入额外第三方高亮库。
+- **Subagent**：主会话通过 `subagent` 工具在独立协程中启动子代理，子代理使用独立对话上下文与基础工具集（不可再派生子代理），按预设选择模型与思考档位（留空继承父会话），复用模型网关流式工具调用；支持等待超时后取消或转后台，后台运行计入前台常驻服务任务数；预设持久化于 Room（数据库版本 13）。
 - **语音**：集成 `sherpa-onnx` AAR，本地 VITS 模型分句/分块合成，单线程有界预取并通过 `AudioTrack` 流式播放，句子级高亮区间回传至文本视图。
 - **远程控制与端到端加密**：`tools/remote-relay/` 使用 Python 标准库提供 HTTP 长轮询转发；桌面端与 Android/Web 客户端采用 HKDF-SHA256 派生上下行独立密钥 + AES-256-GCM 加密信封、AAD 绑定设备/方向/序号、防重放与自动分片，中继只转发密文；Android 端支持扫描电脑端配对二维码，二维码解码基于 `com.google.zxing:core`（纯 Java，不依赖 GMS）。
 - **本地模型中转（端到端加密）**：Android 端模型供应商可开启“端到端加密中转”，通过 `tools/model-relay/` 将加密的 OpenAI 请求经公网中继转发给 Mac 上的模型宿主（如 oMLX），由 Mac 本地解密、注入本地模型 API Key 并流式转发 SSE；中继仅转发密文，无法看到提示词、回复或本地 API Key；Mac 宿主只允许访问白名单模型接口。

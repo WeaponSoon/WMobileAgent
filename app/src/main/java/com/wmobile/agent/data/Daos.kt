@@ -88,3 +88,33 @@ interface ModelDao {
     @Query("DELETE FROM models WHERE id = :id")
     suspend fun delete(id: String)
 }
+
+@Dao
+interface SubagentPresetDao {
+    @Query(
+        "SELECT * FROM subagent_presets " +
+            "ORDER BY CASE WHEN id = 'default' THEN 0 ELSE 1 END, name COLLATE NOCASE ASC",
+    )
+    fun observeAll(): Flow<List<SubagentPresetEntity>>
+
+    @Query(
+        "SELECT * FROM subagent_presets " +
+            "ORDER BY CASE WHEN id = 'default' THEN 0 ELSE 1 END, name COLLATE NOCASE ASC",
+    )
+    suspend fun getAll(): List<SubagentPresetEntity>
+
+    @Query("SELECT * FROM subagent_presets WHERE id = :id LIMIT 1")
+    suspend fun get(id: String): SubagentPresetEntity?
+
+    @Query("SELECT * FROM subagent_presets WHERE name = :name COLLATE NOCASE LIMIT 1")
+    suspend fun getByName(name: String): SubagentPresetEntity?
+
+    @Upsert
+    suspend fun upsert(entity: SubagentPresetEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entity: SubagentPresetEntity)
+
+    @Query("DELETE FROM subagent_presets WHERE id = :id")
+    suspend fun delete(id: String)
+}

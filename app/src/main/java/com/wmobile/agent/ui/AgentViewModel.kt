@@ -27,6 +27,7 @@ import com.wmobile.agent.domain.ProviderQuotaResult
 import com.wmobile.agent.domain.ProviderTemplates
 import com.wmobile.agent.domain.Session
 import com.wmobile.agent.domain.SessionHistoryPolicy
+import com.wmobile.agent.domain.SubagentPreset
 import com.wmobile.agent.domain.ToolStepLimit
 import com.wmobile.agent.domain.UserMessageDraft
 import com.wmobile.agent.domain.Workspace
@@ -351,6 +352,14 @@ class AgentViewModel(
     val fontScalePreference: StateFlow<FontScalePreference> = storageManager.fontScalePreference
     val maxToolSteps: StateFlow<Int> = storageManager.maxToolSteps
     val h5WebServerLanEnabled: StateFlow<Boolean> = storageManager.h5WebServerLanEnabled
+
+    val subagentPresets: StateFlow<List<SubagentPreset>> =
+        repository.observeSubagentPresets()
+            .catch { error ->
+                _snackbarEvents.tryEmit("读取 Subagent 预设失败：${error.message ?: "未知错误"}")
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val activeSessionIds: StateFlow<Set<String>> = sessionManager.activeSessionIds
     val titleGenerationSessionIds: StateFlow<Set<String>> = sessionManager.titleGenerationSessionIds
@@ -2460,6 +2469,30 @@ class AgentViewModel(
         runCatching { storageManager.saveMaxToolSteps(steps) }
             .onSuccess { toast("已设置工具步骤上限：$steps") }
             .onFailure { toast("保存工具步骤上限失败：${it.message ?: "未知错误"}") }
+    }
+
+    fun saveSubagentPreset(preset: SubagentPreset) {
+        viewModelScope.launch {
+            try {
+                repository.saveSubagentPreset(preset)
+                toast("Subagent 预设已保存")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _snackbarEvents.tryEmit("保存 Subagent 预设失败：${t.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun deleteSubagentPreset(presetId: String) {
+        viewModelScope.launch {
+            try {
+                repository.deleteSubagentPreset(presetId)
+                toast("Subagent 预设已删除")
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _snackbarEvents.tryEmit("删除 Subagent 预设失败：${t.message ?: "未知错误"}")
+            }
+        }
     }
 
     fun setDefaultModel(modelId: String) {

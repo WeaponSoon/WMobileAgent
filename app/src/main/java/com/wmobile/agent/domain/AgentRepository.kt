@@ -29,4 +29,11 @@ interface AgentRepository {
     suspend fun updateMessage(message: Message)
     suspend fun deleteMessagesFromAndSaveSession(session: Session, fromMessageId: Long)
     suspend fun saveBranchSessionWithMessages(session: Session, messages: List<Message>): Session
+
+    fun observeSubagentPresets(): Flow<List<SubagentPreset>>
+    suspend fun getSubagentPresets(): List<SubagentPreset>
+    suspend fun getSubagentPreset(id: String): SubagentPreset?
+    suspend fun getSubagentPresetByName(name: String): SubagentPreset?
+    suspend fun saveSubagentPreset(preset: SubagentPreset)
+    suspend fun deleteSubagentPreset(id: String)
 }
