@@ -53,6 +53,7 @@ WMobileAgent 是一款面向 Android 的本地 AI Agent 应用：在手机上管
 
 - 浅色/深色主题、字体缩放、工具步骤上限、Subagent 预设管理（设置 → Subagent 预设）
 - 不依赖 Google 移动服务（GMS）/ Google Play 服务，带或不带 Google 框架的设备均可安装使用；二维码识别采用 ZXing 纯 Java 解码，不引入 MLKit / GMS 依赖
+- 发送给模型的图片会在本地自动缩放并压缩（最长边 1568 px、单张编码与单次请求图片总量均有上限），超出预算的历史图片退化为路径文本，避免长会话多图构建请求时 OOM
 - API Key 与 Git 凭据使用 Android Keystore 加密存储，界面不直接展示明文
 - 支持为供应商配置自定义端点，并对明文 HTTP 端点进行安全校验
 

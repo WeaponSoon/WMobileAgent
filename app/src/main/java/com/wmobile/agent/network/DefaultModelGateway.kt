@@ -47,10 +47,8 @@ import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
-import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
-import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -62,6 +60,7 @@ class DefaultModelGateway(
     private val client: OkHttpClient = defaultClient(),
     private val relayTransport: ModelRelayTransport = ModelRelayTransport(client),
 ) : ModelGateway {
+    private val imageOptimizer = ImagePayloadOptimizer()
 
     override suspend fun listModels(provider: ProviderConfig): List<DiscoveredModel> {
         if (provider.e2eRelayEnabled) return listModelsViaRelay(provider)
@@ -485,6 +484,7 @@ class DefaultModelGateway(
         reasoningLevel: String?,
     ): String {
         val sanitized = sanitizeToolSequence(messages)
+        val preparedUserContent = prepareUserMessages(sanitized, model.supportsImages)
         val injectReasoningContent = ReasoningReplayPolicy.shouldReplayReasoningContent(
             provider = provider,
             model = model,
@@ -498,7 +498,7 @@ class DefaultModelGateway(
             })
             put("max_tokens", model.maxOutputTokens.coerceAtLeast(1))
             put("messages", buildJsonArray {
-                sanitized.forEach { message ->
+                sanitized.forEachIndexed { index, message ->
                     when (message.role) {
                         MessageRole.SYSTEM -> add(buildJsonObject {
                             put("role", "system")
@@ -508,7 +508,9 @@ class DefaultModelGateway(
                             put("role", "user")
                             put("content", wrapSystemReminder(message.content))
                         })
-                        MessageRole.USER -> add(buildOpenAiUserMessage(message, model.supportsImages))
+                        MessageRole.USER -> add(
+                            buildOpenAiUserMessage(preparedUserContent.getValue(index)),
+                        )
                         MessageRole.ASSISTANT -> add(
                             buildOpenAiAssistantMessage(
                                 message = message,
@@ -548,8 +550,7 @@ class DefaultModelGateway(
         }.toString()
     }
 
-    private fun buildOpenAiUserMessage(message: ApiMessage, supportsImages: Boolean): JsonObject {
-        val prepared = prepareUserContent(message, supportsImages)
+    private fun buildOpenAiUserMessage(prepared: PreparedUserContent): JsonObject {
         return buildJsonObject {
             put("role", "user")
             if (prepared.images.isEmpty()) {
@@ -627,15 +628,18 @@ class DefaultModelGateway(
         reasoningLevel: String?,
     ): String {
         val sanitized = sanitizeToolSequence(messages)
+        val preparedUserContent = prepareUserMessages(sanitized, model.supportsImages)
         val systemTexts = mutableListOf<String>()
         val apiMessages = buildJsonArray {
-            sanitized.forEach { message ->
+            sanitized.forEachIndexed { index, message ->
                 when (message.role) {
                     MessageRole.SYSTEM -> {
                         if (message.content.isNotBlank()) systemTexts.add(message.content)
                     }
                     MessageRole.SUMMARY, MessageRole.REMINDER -> add(buildAnthropicDynamicContextMessage(message))
-                    MessageRole.USER -> add(buildAnthropicUserMessage(message, model.supportsImages))
+                    MessageRole.USER -> add(
+                        buildAnthropicUserMessage(preparedUserContent.getValue(index)),
+                    )
                     MessageRole.ASSISTANT -> add(buildAnthropicAssistantMessage(message))
                     MessageRole.TOOL -> add(buildAnthropicToolResultMessage(message))
                 }
@@ -752,8 +756,7 @@ class DefaultModelGateway(
         return requested.coerceIn(ANTHROPIC_MIN_THINKING_BUDGET, upperBound)
     }
 
-    private fun buildAnthropicUserMessage(message: ApiMessage, supportsImages: Boolean): JsonObject {
-        val prepared = prepareUserContent(message, supportsImages)
+    private fun buildAnthropicUserMessage(prepared: PreparedUserContent): JsonObject {
         return buildJsonObject {
             put("role", "user")
             if (prepared.images.isEmpty()) {
@@ -846,7 +849,28 @@ class DefaultModelGateway(
 
     private data class PreparedUserContent(val text: String, val images: List<PreparedImage>)
 
-    private fun prepareUserContent(message: ApiMessage, supportsImages: Boolean): PreparedUserContent {
+    /**
+     * 从最新消息向旧消息预占图片预算：优先发送最新图片，超出累计预算的旧图片退化为路径文本。
+     */
+    private fun prepareUserMessages(
+        messages: List<ApiMessage>,
+        supportsImages: Boolean,
+    ): Map<Int, PreparedUserContent> {
+        val budget = RequestImageBudget()
+        val prepared = HashMap<Int, PreparedUserContent>()
+        for (index in messages.indices.reversed()) {
+            val message = messages[index]
+            if (message.role != MessageRole.USER) continue
+            prepared[index] = prepareUserContent(message, supportsImages, budget)
+        }
+        return prepared
+    }
+
+    private fun prepareUserContent(
+        message: ApiMessage,
+        supportsImages: Boolean,
+        budget: RequestImageBudget? = null,
+    ): PreparedUserContent {
         val text = StringBuilder(message.content)
         val images = mutableListOf<PreparedImage>()
 
@@ -860,11 +884,19 @@ class DefaultModelGateway(
             when (attachment.kind) {
                 AttachmentKind.IMAGE -> {
                     if (supportsImages) {
-                        val image = readImage(attachment)
-                        if (image != null) {
+                        val budgetExhausted = budget != null && budget.remaining <= 0
+                        val image = if (budgetExhausted) null else readImage(attachment)
+                        if (!budgetExhausted && image != null &&
+                            (budget == null || budget.tryReserve(image.base64.length))
+                        ) {
                             images.add(image)
                         } else {
-                            appendText(attachment.path.ifBlank { attachment.displayName })
+                            val reason = if (budgetExhausted || image != null) {
+                                "图片因单次请求大小限制未发送"
+                            } else {
+                                "图片无法读取或编码"
+                            }
+                            appendText("[$reason：${attachment.path.ifBlank { attachment.displayName }}]")
                         }
                     } else {
                         appendText(attachment.path.ifBlank { attachment.displayName })
@@ -887,26 +919,8 @@ class DefaultModelGateway(
     }
 
     private fun readImage(attachment: Attachment): PreparedImage? {
-        val path = attachment.path
-        if (path.isBlank()) return null
-        return try {
-            val file = File(path)
-            if (!file.isFile || !file.canRead()) return null
-            val bytes = file.readBytes()
-            if (bytes.isEmpty()) return null
-            val mime = attachment.mimeType.ifBlank { guessImageMime(file.name) }
-            PreparedImage(mime, Base64.getEncoder().encodeToString(bytes))
-        } catch (t: Throwable) {
-            null
-        }
-    }
-
-    private fun guessImageMime(fileName: String): String = when (fileName.substringAfterLast('.', "").lowercase()) {
-        "jpg", "jpeg" -> "image/jpeg"
-        "gif" -> "image/gif"
-        "webp" -> "image/webp"
-        "bmp" -> "image/bmp"
-        else -> "image/png"
+        val image = imageOptimizer.prepare(attachment) ?: return null
+        return PreparedImage(image.mediaType, image.base64)
     }
 
     private fun sanitizeToolSequence(messages: List<ApiMessage>): List<ApiMessage> {
