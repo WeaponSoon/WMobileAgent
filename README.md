@@ -13,7 +13,7 @@ WMobileAgent 是一款面向 Android 的本地 AI Agent 应用：在手机上管
 - 会话管理：自动生成标题、上下文压缩、按完整一轮对话分支、修改用户消息、多会话并行运行
 - 支持全局/工作区 `AGENTS.md` 规则、工具步骤上限、后台任务完成后自动续跑会话
 - 可接收系统分享面板发来的文件，保存到工作区或添加到会话输入区
-- 远程控制：电脑端主动外连中继服务器，手机端 WMobileAgent 保留全部本地功能，并在会话页新增“远程电脑”入口，可扫描电脑端配对二维码一键完成端到端加密配对，查看电脑会话、新建会话、发送消息与停止运行；同时提供浏览器 Web 控制端。上下行业务消息均使用 AES-256-GCM 端到端加密，中继只转发密文，全部模型与工具逻辑仍执行在电脑本地
+- 远程控制：电脑端主动外连中继服务器，手机端 WMobileAgent 保留全部本地功能，并在会话页新增“远程电脑”入口，可扫描电脑端配对二维码（支持相机取景与相册图片）一键完成端到端加密配对，查看电脑会话、新建会话、发送消息与停止运行；同时提供浏览器 Web 控制端。上下行业务消息均使用 AES-256-GCM 端到端加密，中继只转发密文，全部模型与工具逻辑仍执行在电脑本地
 
 ### 内置工具
 
@@ -49,6 +49,7 @@ WMobileAgent 是一款面向 Android 的本地 AI Agent 应用：在手机上管
 ### 其他
 
 - 浅色/深色主题、字体缩放、工具步骤上限
+- 不依赖 Google 移动服务（GMS）/ Google Play 服务，带或不带 Google 框架的设备均可安装使用；二维码识别采用 ZXing 纯 Java 解码，不引入 MLKit / GMS 依赖
 - API Key 与 Git 凭据使用 Android Keystore 加密存储，界面不直接展示明文
 - 支持为供应商配置自定义端点，并对明文 HTTP 端点进行安全校验
 
@@ -59,7 +60,7 @@ WMobileAgent 是一款面向 Android 的本地 AI Agent 应用：在手机上管
 - **浏览器与网页**：Cefrium（内置 Chromium）同时用于 `web_fetch` 的无头 OSR 渲染/截图和 H5 调试的 Surface 浏览器；本地静态服务默认只绑定回环地址，可在设置中显式开启局域网监听。
 - **Markdown / 代码预览**：Markdown 基于 `compose-richtext commonmark` 与自研表格组件；代码高亮为纯 Kotlin 实现的轻量词法扫描器，不引入额外第三方高亮库。
 - **语音**：集成 `sherpa-onnx` AAR，本地 VITS 模型分句/分块合成，单线程有界预取并通过 `AudioTrack` 流式播放，句子级高亮区间回传至文本视图。
-- **远程控制与端到端加密**：`tools/remote-relay/` 使用 Python 标准库提供 HTTP 长轮询转发；桌面端与 Android/Web 客户端采用 HKDF-SHA256 派生上下行独立密钥 + AES-256-GCM 加密信封、AAD 绑定设备/方向/序号、防重放与自动分片，中继只转发密文；Android 端支持扫描电脑端配对二维码。
+- **远程控制与端到端加密**：`tools/remote-relay/` 使用 Python 标准库提供 HTTP 长轮询转发；桌面端与 Android/Web 客户端采用 HKDF-SHA256 派生上下行独立密钥 + AES-256-GCM 加密信封、AAD 绑定设备/方向/序号、防重放与自动分片，中继只转发密文；Android 端支持扫描电脑端配对二维码，二维码解码基于 `com.google.zxing:core`（纯 Java，不依赖 GMS）。
 - **本地模型中转（端到端加密）**：Android 端模型供应商可开启“端到端加密中转”，通过 `tools/model-relay/` 将加密的 OpenAI 请求经公网中继转发给 Mac 上的模型宿主（如 oMLX），由 Mac 本地解密、注入本地模型 API Key 并流式转发 SSE；中继仅转发密文，无法看到提示词、回复或本地 API Key；Mac 宿主只允许访问白名单模型接口。
 - **本地 OpenAI 代理脚本**：`tools/model-relay/local_openai_proxy.py` 可在运行任意 OpenAI 兼容 harness 的机器上启动本地回环代理，首次启动引导输入中继地址、客户端令牌与端到端密钥，输出本地模型提供商地址、模型列表地址和 API Key；harness 的标准 OpenAI 请求/SSE 流式响应透明经端到端加密中继转发到 Mac 模型宿主。
 - **构建工具链**：Kotlin 2.5.0、AGP 9.4.1、Gradle 9.7.1、compileSdk 37、minSdk 29，JDK 25 + Android SDK 37；APK 仅打包 `arm64-v8a`。

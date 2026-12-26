@@ -98,6 +98,7 @@ model license text is included at:
 Other third-party libraries
 ---------------------------
 WMobileAgent also uses AndroidX, Kotlin, Kotlin Coroutines, kotlinx.serialization,
-OkHttp, Jsoup, Coil, compose-richtext, RichText and Material Icons; their
-license notices are provided by their respective upstream projects and
-distributed metadata.
+OkHttp, Jsoup, Coil, compose-richtext, RichText, CameraX (Apache-2.0),
+ZXing Core 3.5.3 (Apache-2.0, QR code decoding, https://github.com/zxing/zxing)
+and Material Icons; their license notices are provided by their respective
+upstream projects and distributed metadata.
