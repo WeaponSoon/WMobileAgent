@@ -3,6 +3,8 @@ package com.wmobile.agent.ui
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -52,20 +54,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.barcode.BarcodeScanner
-import com.google.mlkit.vision.barcode.BarcodeScannerOptions
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.common.InputImage
+import com.wmobile.agent.qr.decodeQrArgb
+import com.wmobile.agent.qr.decodeQrLuminance
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-
-private fun qrScanner(): BarcodeScanner = BarcodeScanning.getClient(
-    BarcodeScannerOptions.Builder()
-        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-        .build(),
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -140,7 +133,6 @@ fun QrScannerScreen(
                 if (cameraGranted) {
                     CameraQrPreview(
                         lifecycleOwner = lifecycleOwner,
-                        scanner = remember { qrScanner() },
                         handled = handled,
                         onRaw = { raw -> acceptRaw(raw) },
                         onError = { message -> error = message },
@@ -206,7 +198,6 @@ fun QrScannerScreen(
 @Composable
 private fun CameraQrPreview(
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
-    scanner: BarcodeScanner,
     handled: AtomicBoolean,
     onRaw: (String) -> Unit,
     onError: (String) -> Unit,
@@ -219,7 +210,7 @@ private fun CameraQrPreview(
         }
     }
     var executor: ExecutorService? = null
-    DisposableEffect(lifecycleOwner, scanner) {
+    DisposableEffect(lifecycleOwner) {
         val exec = Executors.newSingleThreadExecutor()
         executor = exec
         var provider: ProcessCameraProvider? = null
@@ -235,7 +226,7 @@ private fun CameraQrPreview(
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(exec) { imageProxy ->
-                    analyzeQrFrame(imageProxy, scanner, handled, mainExecutor, onRaw, onError)
+                    analyzeQrFrame(imageProxy, handled, mainExecutor, onRaw)
                 }
                 cameraProvider.unbindAll()
                 cameraProvider.bindToLifecycle(
@@ -258,41 +249,57 @@ private fun CameraQrPreview(
         factory = { previewView },
         modifier = Modifier.fillMaxSize(),
     )
-    DisposableEffect(Unit) {
-        onDispose { runCatching { scanner.close() } }
-    }
 }
 
 private fun analyzeQrFrame(
     imageProxy: ImageProxy,
-    scanner: BarcodeScanner,
     handled: AtomicBoolean,
     mainExecutor: java.util.concurrent.Executor,
     onRaw: (String) -> Unit,
-    onError: (String) -> Unit,
 ) {
-    val mediaImage = imageProxy.image
-    if (mediaImage == null || handled.get()) {
-        imageProxy.close()
+    if (handled.get()) {
+        runCatching { imageProxy.close() }
         return
     }
-    val input = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
-    scanner.process(input)
-        .addOnSuccessListener { barcodes ->
-            if (handled.get()) return@addOnSuccessListener
-            val raw = barcodes.firstNotNullOfOrNull { barcode ->
-                barcode.rawValue?.takeIf { it.isNotBlank() }
-            } ?: return@addOnSuccessListener
-            mainExecutor.execute {
-                if (!handled.get()) onRaw(raw)
+    var raw: String? = null
+    try {
+        val plane = imageProxy.planes.firstOrNull()
+        val width = imageProxy.width
+        val height = imageProxy.height
+        if (plane != null && width > 0 && height > 0) {
+            val buffer = plane.buffer
+            val data = ByteArray(width * height)
+            val duplicate = buffer.duplicate()
+            val rowStride = plane.rowStride
+            val pixelStride = plane.pixelStride.coerceAtLeast(1)
+            if (pixelStride == 1) {
+                for (y in 0 until height) {
+                    val rowStart = y * rowStride
+                    if (rowStart >= duplicate.limit()) break
+                    duplicate.position(rowStart)
+                    val count = minOf(width, duplicate.limit() - rowStart)
+                    duplicate.get(data, y * width, count)
+                }
+            } else {
+                for (y in 0 until height) {
+                    val rowStart = y * rowStride
+                    for (x in 0 until width) {
+                        val index = rowStart + x * pixelStride
+                        if (index < duplicate.limit()) data[y * width + x] = duplicate.get(index)
+                    }
+                }
             }
+            raw = decodeQrLuminance(data, width, height, imageProxy.imageInfo.rotationDegrees)
         }
-        .addOnFailureListener { error ->
-            mainExecutor.execute { onError("二维码识别失败：${error.message ?: "未知错误"}") }
-        }
-        .addOnCompleteListener {
-            runCatching { imageProxy.close() }
-        }
+    } catch (_: Throwable) {
+        raw = null
+    } finally {
+        runCatching { imageProxy.close() }
+    }
+    val value = raw ?: return
+    mainExecutor.execute {
+        if (!handled.get()) onRaw(value)
+    }
 }
 
 private fun decodeQrFromUri(
@@ -302,25 +309,35 @@ private fun decodeQrFromUri(
     onSuccess: (String) -> Unit,
     onError: (String) -> Unit,
 ) {
-    val scanner = qrScanner()
-    val image = try {
-        InputImage.fromFilePath(context, uri)
-    } catch (t: Throwable) {
-        runCatching { scanner.close() }
-        onError("无法读取图片：${t.message ?: "未知错误"}")
-        return
-    }
-    scanner.process(image)
-        .addOnSuccessListener { barcodes ->
-            val raw = barcodes.firstNotNullOfOrNull { it.rawValue?.takeIf { value -> value.isNotBlank() } }
+    val executor = Executors.newSingleThreadExecutor()
+    executor.execute {
+        var bitmap: Bitmap? = null
+        try {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val maxSide = maxOf(info.size.width, info.size.height)
+                if (maxSide > MAX_GALLERY_DIMENSION) {
+                    decoder.setTargetSampleSize(maxOf(1, maxSide / MAX_GALLERY_DIMENSION))
+                }
+            }
+            val width = bitmap.width
+            val height = bitmap.height
+            val pixels = IntArray(width * height)
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+            val raw = decodeQrArgb(pixels, width, height)
             mainExecutor.execute {
                 if (raw == null) onError("图片中未识别到二维码") else onSuccess(raw)
             }
+        } catch (t: Throwable) {
+            mainExecutor.execute {
+                onError("无法读取图片：${t.message ?: "未知错误"}")
+            }
+        } finally {
+            runCatching { bitmap?.recycle() }
+            executor.shutdownNow()
         }
-        .addOnFailureListener { error ->
-            mainExecutor.execute { onError("二维码识别失败：${error.message ?: "未知错误"}") }
-        }
-        .addOnCompleteListener {
-            runCatching { scanner.close() }
-        }
+    }
 }
+
+private const val MAX_GALLERY_DIMENSION = 1600
